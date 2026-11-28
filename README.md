@@ -120,6 +120,24 @@ The sheet shares Safari's cookies, so someone already signed in to Ledvery on
 another ScaleMule site continues in one tap. `startLedverySignIn` and
 `completeLedverySignIn` are available for apps that present the web page themselves.
 
+## Create Account with an email that already has an account
+
+Ask right after the person types their email, before asking for a name or a
+password. When the answer is yes, show the sign-in password screen for that
+address instead, so nobody chooses a second password only to be refused.
+
+```swift
+// kind: .app for accounts `register` creates, .shared for the Ledvery account
+if case .success(true) = await auth.emailHasAccount(email, kind: .shared) {
+    // "This email already has an account. Enter its password to sign in."
+} else {
+    // carry on with Create Account; treat a failure the same way
+}
+```
+
+The platform limits how often one network may ask, and registration still
+refuses a taken address, so a failed check costs the person nothing.
+
 ## Email accounts on your own screens (Ledvery)
 
 An app's own Create Account and Sign In screens can use the shared email
