@@ -63,6 +63,37 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertEqual(error?.message, "Invalid session")
     }
 
+    /// Registration answers 409 for a taken email and for a taken username;
+    /// only the field tells an app which one to ask the person about.
+    func testEnvelopeErrorKeepsTheRefusedField() async {
+        let (app, _) = createTestClient()
+        defer { MockURLProtocol.requestHandler = nil }
+
+        for field in ["email", "username"] {
+            MockURLProtocol.requestHandler = { _ in
+                TestFixtures.mockResponse(statusCode: 409, json: """
+                {"success": false, "error": {"code": "ALREADY_EXISTS", "message": "User with this \(field) already exists", "field": "\(field)"}}
+                """)
+            }
+            let result: ApiResponse<AuthUser> = await app.client.request(RequestOptions(
+                method: .post, path: "/v1/auth/register", credential: .none, retryable: false))
+            guard case .failure(let error) = result else { return XCTFail("expected a refusal") }
+            XCTAssertEqual(error.statusCode, 409)
+            XCTAssertEqual(error.rawCode, "ALREADY_EXISTS")
+            XCTAssertEqual(error.field, field)
+        }
+
+        MockURLProtocol.requestHandler = { _ in
+            TestFixtures.mockResponse(statusCode: 409, json: """
+            {"success": false, "error": {"code": "CONFLICT", "message": "Not now"}}
+            """)
+        }
+        let plain: ApiResponse<AuthUser> = await app.client.request(RequestOptions(
+            method: .post, path: "/v1/auth/register", credential: .none, retryable: false))
+        guard case .failure(let error) = plain else { return XCTFail("expected a refusal") }
+        XCTAssertNil(error.field)
+    }
+
     func test204NoContent() async {
         let (app, _) = createTestClient()
 
