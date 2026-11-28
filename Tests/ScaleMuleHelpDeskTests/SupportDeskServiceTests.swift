@@ -95,6 +95,37 @@ final class SupportDeskServiceTests: XCTestCase {
         XCTAssertEqual(calls.last, "POST example.com/api/support/messages")
     }
 
+    func testAGuestMessageCarriesTheAddressAndNoSession() async {
+        // Signed in or not, a guest message never carries the person's session.
+        for signedIn in [false, true] {
+            let desk = await desk(signedIn: signedIn)
+            MockURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.url, self.endpoint)
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
+                let body = self.bodyJSON(request)!
+                XCTAssertEqual(body["content"] as? String, "I can't sign in 🐾")
+                XCTAssertEqual(body["email"] as? String, "sam@example.com")
+                XCTAssertNotNil(body["device"] as? [String: String])
+                return self.reply(200, #"{"ok":true,"message":{"id":"g1","text":"I can't sign in 🐾","from":"you","sent_at":"2026-11-28T08:00:00Z"}}"#)
+            }
+            let sent = assertApiSuccess(await desk.sendAsGuest("  I can't sign in 🐾 ", replyTo: " sam@example.com "))
+            XCTAssertEqual(sent?.id, "g1")
+            XCTAssertEqual(sent?.from, .you)
+        }
+    }
+
+    func testAGuestRefusalKeepsTheSitesPlainSentence() async {
+        let desk = await desk(signedIn: false)
+        MockURLProtocol.requestHandler = { _ in
+            self.reply(429, #"{"ok":false,"code":"too_many","message":"Too many messages. Wait a while, then try again."}"#)
+        }
+        let error = assertApiFailure(await desk.sendAsGuest("Hello", replyTo: "sam@example.com"))
+        XCTAssertEqual(error?.statusCode, 429)
+        XCTAssertEqual(error?.rawCode, "too_many")
+    }
+
     func testSignedOutNeverCallsTheSite() async {
         let desk = await desk(signedIn: false)
         MockURLProtocol.requestHandler = { _ in

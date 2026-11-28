@@ -78,6 +78,9 @@ public struct SupportDeskDevice: Sendable, Equatable {
 /// - `GET endpoint` → `{ "messages": [{ "id", "text", "from": "you"|"team", "sent_at" }] }`, oldest first.
 /// - `POST endpoint` with `{ "content", "device" }` → `{ "message": { … } }`.
 /// - A refusal is `{ "code", "message" }`; `message` is written for people.
+/// - Someone who is not signed in: `POST endpoint` with no `Authorization`
+///   header and `{ "content", "email", "device" }`. The site starts a new
+///   conversation that says which address to answer; nothing is read back.
 ///
 /// The site keeps the conversation in HttpOnly cookies, so use a `URLSession`
 /// that stores cookies (the default `.shared` does).
@@ -109,6 +112,24 @@ public final class SupportDeskService: @unchecked Sendable {
             "device": ["version": device.version, "build": device.build, "os": device.os, "model": device.model],
         ]
         switch await call(method: "POST", body: body) {
+        case .success(let reply):
+            return .success(reply.message ?? SupportDeskMessage(id: UUID().uuidString, text: content, from: .you, sentAt: Date()))
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    /// Send one message from someone who is not signed in. `email` is the
+    /// address they typed for the answer; the site tells the team it was
+    /// not checked. The answer comes by email, not into the app.
+    public func sendAsGuest(_ text: String, replyTo email: String, device: SupportDeskDevice = .current) async -> ApiResponse<SupportDeskMessage> {
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = [
+            "content": content,
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "device": ["version": device.version, "build": device.build, "os": device.os, "model": device.model],
+        ]
+        switch await attempt(method: "POST", body: body, signedIn: false) {
         case .success(let reply):
             return .success(reply.message ?? SupportDeskMessage(id: UUID().uuidString, text: content, from: .you, sentAt: Date()))
         case .failure(let error):
@@ -151,18 +172,23 @@ public final class SupportDeskService: @unchecked Sendable {
         return await attempt(method: method, body: body)
     }
 
-    private func attempt(method: String, body: [String: Any]?) async -> ApiResponse<Reply> {
-        let access = await client.sessionManager.accessToken
-        let session = await client.sessionManager.sessionToken
-        guard let token = access ?? session else {
-            // No status code: there is nothing to renew, so `call` does not retry.
-            return .failure(ApiError(code: .unauthorized, message: "Sign in first."))
-        }
+    private func attempt(method: String, body: [String: Any]?, signedIn: Bool = true) async -> ApiResponse<Reply> {
         var request = URLRequest(url: endpoint)
         request.httpMethod = method
         request.timeoutInterval = 20
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if signedIn {
+            let access = await client.sessionManager.accessToken
+            let session = await client.sessionManager.sessionToken
+            guard let token = access ?? session else {
+                // No status code: there is nothing to renew, so `call` does not retry.
+                return .failure(ApiError(code: .unauthorized, message: "Sign in first."))
+            }
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            // A guest message must not join a signed-in person's conversation.
+            request.httpShouldHandleCookies = false
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
