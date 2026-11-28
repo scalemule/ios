@@ -43,6 +43,7 @@ Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemu
 | `ScaleMuleFeed` | Full-screen paging feed with cell reuse (`FeedPager`), reports the posts coming next for preloading |
 | `ScaleMuleCommerce` | Digital gifts, inventory, StoreKit credit packs, durable purchase/gift recovery and shared SwiftUI views |
 | `ScaleMuleSafety` | Versioned consent (Terms, Privacy, licences), reporting content, blocking people, support messages |
+| `ScaleMuleHelpDesk` | A conversation with the app's team, answered in CoralMeet: the service, the ready screen and the CoralMeet attribution |
 | `ScaleMuleProfiles` | Add, change or remove your profile photo; other people's names and photos, cached |
 | `ScaleMuleMediaPosts` | A photo and video feed kit: `MediaPost`, `MediaPostPublisher`, `SocialFeedModel` (everyone / mine / nearby, saved first page, new-post polling, likes, hiding), `RemotePhotoView`, `RemoteVideoView`, `ProfileAvatarView` |
 
@@ -198,7 +199,7 @@ case .failure(let error): break                  // rawCode == phoneCodeInvalidC
   and `.rateLimited` are the answers.
 - A person with a phone account has no email: `AuthUser.email` is `nil`.
 
-## Contact support in the app (Safety)
+## Help desk in the app (HelpDesk)
 
 `SupportDeskService` gives an app a conversation with its team: the person
 writes in the app, the team answers in its own support inbox (for example a
@@ -227,8 +228,36 @@ What the site's route must do:
   app can show. A 401 makes the SDK renew the token and try once more.
 - Keep the conversation in HttpOnly cookies; `URLSession.shared` stores them.
 
-`SupportService` (ScaleMule Feedback) is still there for apps that have
-Feedback switched on.
+### The ready screen
+
+`HelpDeskView` is the whole conversation screen: the thread, the message
+box, plain sentences when something fails, and "Powered by CoralMeet" with
+the CoralMeet mark. An app gives it its colours, its team's name and, if it
+has one, another way to reach the team.
+
+```swift
+HelpDeskView(
+    model: HelpDeskModel(desk: desk, signedIn: currentUser != nil),
+    teamName: "Firehosy team",
+    app: "firehosy_ios",                       // tells coralmeet.com where a visitor came from
+    style: HelpDeskStyle(accent: Brand.mint, onAccent: Brand.evergreen)
+) {
+    SupportEmailCard()                         // optional: shown under the conversation
+}
+.navigationTitle("Contact Support")
+```
+
+- Signed out, the screen shows no message box and says to sign in
+  (`signedOutNote` replaces that sentence).
+- The screen reads the conversation when it opens and again every 15 seconds
+  while it is open. A message that could not be sent stays in the box.
+- `HelpDeskModel(load:send:)` takes any two calls, for previews and UI tests.
+- `PoweredByCoralMeet(app:)` is also a view of its own, for any other screen
+  whose conversations CoralMeet carries. The mark ships inside the SDK; do not
+  recolour it.
+
+`SupportService` (ScaleMule Feedback, in Safety) is still there for apps that
+have Feedback switched on.
 
 ## Photo feed (Social + Photos)
 
