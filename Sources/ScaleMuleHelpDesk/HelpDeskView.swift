@@ -227,7 +227,7 @@ public struct HelpDeskView: View {
     }
 
     private var emailField: some View {
-        TextField("", text: $model.replyEmail, prompt: Text("name@example.com").foregroundColor(style.foreground.opacity(0.4)))
+        TextField("", text: $model.replyEmail, prompt: Text(verbatim: "name@example.com").foregroundColor(style.foreground.opacity(0.4)))
             .focused($focus, equals: .email)
             .submitLabel(.next)
             .onSubmit { focus = .message }
@@ -260,7 +260,7 @@ public struct HelpDeskView: View {
                 HStack(spacing: 4) {
                     Text("Or email")
                         .foregroundColor(style.foreground.opacity(0.55))
-                    Link(supportEmail, destination: mail)
+                    Link(destination: mail) { Text(verbatim: supportEmail) }
                         .foregroundColor(style.accent)
                         .accessibilityIdentifier("supportEmail")
                 }
