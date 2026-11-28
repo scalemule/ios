@@ -355,7 +355,8 @@ public actor HTTPClient {
                 message: message,
                 statusCode: statusCode,
                 details: details,
-                rawCode: errDetail.code
+                rawCode: errDetail.code,
+                field: errDetail.field
             )
         }
         // Try flat error response

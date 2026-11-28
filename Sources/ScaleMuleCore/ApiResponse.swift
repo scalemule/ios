@@ -30,19 +30,25 @@ public struct ApiError: Error, Sendable, Equatable {
     /// The exact `code` string the server returned, also when `code` could only
     /// be mapped to a generic case such as `.conflict` or `.forbidden`.
     public let rawCode: String?
+    /// The request field the server refused, when it named one: for example
+    /// `email` or `username` on a 409 from registration, which says which of
+    /// the two is already taken.
+    public let field: String?
 
     public init(
         code: ErrorCode,
         message: String,
         statusCode: Int? = nil,
         details: [String: AnyCodable]? = nil,
-        rawCode: String? = nil
+        rawCode: String? = nil,
+        field: String? = nil
     ) {
         self.code = code
         self.message = message
         self.statusCode = statusCode
         self.details = details
         self.rawCode = rawCode ?? code.rawValue
+        self.field = field
     }
 
     public static func network(_ message: String) -> ApiError {
