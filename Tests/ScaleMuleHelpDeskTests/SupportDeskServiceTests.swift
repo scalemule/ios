@@ -1,5 +1,5 @@
 import XCTest
-@testable import ScaleMuleSafety
+@testable import ScaleMuleHelpDesk
 import ScaleMuleCore
 import ScaleMuleTestHelpers
 

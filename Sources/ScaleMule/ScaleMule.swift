@@ -14,6 +14,7 @@
 @_exported import ScaleMuleLocation
 @_exported import ScaleMuleFeed
 @_exported import ScaleMuleSafety
+@_exported import ScaleMuleHelpDesk
 @_exported import ScaleMuleProfiles
 @_exported import ScaleMuleMediaPosts
 @_exported import ScaleMuleRealtime
