@@ -106,10 +106,77 @@ final class HelpDeskModelTests: XCTestCase {
         })
         await model.watch()
         model.draft = "Hello"
+        model.replyEmail = "sam@example.com"
         XCTAssertFalse(model.canSend)
         await model.send()
         XCTAssertEqual(calls, 0)
         XCTAssertFalse(model.isLoading)
+    }
+
+    func testSignedOutWithNoGuestCallShowsNoForm() {
+        let model = HelpDeskModel(signedIn: false, load: { .success([]) }, send: { _ in .failure(self.refused) })
+        XCTAssertFalse(model.canWrite)
+        XCTAssertFalse(model.asksForEmail)
+    }
+
+    func testAGuestWritesWithTheAddressToAnswer() async {
+        var loads = 0
+        var sent: [(String, String)] = []
+        let model = HelpDeskModel(signedIn: false, load: {
+            loads += 1
+            return .success([])
+        }, send: { _ in
+            XCTFail("a guest never uses the signed-in call")
+            return .failure(self.refused)
+        }, sendAsGuest: { text, email in
+            sent.append((text, email))
+            return .success(self.message("g1", text))
+        })
+        await model.start()
+        XCTAssertEqual(loads, 0, "a guest has no conversation to read")
+        XCTAssertTrue(model.canWrite)
+        XCTAssertTrue(model.asksForEmail)
+
+        model.draft = "Не могу войти 🐶"
+        XCTAssertFalse(model.canSend, "no address to answer yet")
+        for wrong in ["sam", "sam@", "@example.com", "sam@example", "sam @example.com", "sam@.com", "sam@example."] {
+            model.replyEmail = wrong
+            XCTAssertFalse(model.canSend, wrong)
+        }
+        model.replyEmail = "  sam.rivera+paw@example.co.uk "
+        XCTAssertTrue(model.canSend)
+        await model.send()
+
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent.first?.0, "Не могу войти 🐶")
+        XCTAssertEqual(sent.first?.1, "sam.rivera+paw@example.co.uk", "trimmed")
+        XCTAssertEqual(model.thread.map(\.id), ["g1"], "what was sent stays on screen")
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.confirmation, "Sent. We'll answer at sam.rivera+paw@example.co.uk.")
+        XCTAssertNil(model.problem)
+    }
+
+    func testAGuestMessageThatCannotBeSentKeepsTheTextAndTheAddress() async {
+        let model = HelpDeskModel(signedIn: false, load: { .success([]) }, send: { _ in .failure(self.refused) },
+                                  sendAsGuest: { _, _ in .failure(ApiError(code: .rateLimited, message: "Too many messages. Wait a while, then try again.", statusCode: 429)) })
+        await model.start()
+        model.draft = "Hello"
+        model.replyEmail = "sam@example.com"
+        await model.send()
+        XCTAssertEqual(model.draft, "Hello")
+        XCTAssertEqual(model.replyEmail, "sam@example.com")
+        XCTAssertNil(model.confirmation)
+        XCTAssertNotNil(model.problem)
+    }
+
+    func testASignedInSendSaysItWasSentAndWhereTheAnswerComes() async {
+        let model = HelpDeskModel(load: { .success([]) }, send: { text in .success(self.message("m1", text)) })
+        await model.start()
+        XCTAssertNil(model.confirmation)
+        model.draft = "Hello"
+        await model.send()
+        XCTAssertEqual(model.confirmation, "Sent. We answer here.")
+        XCTAssertFalse(model.asksForEmail)
     }
 
     func testTheCoralMeetMarkShipsWithTheModule() throws {

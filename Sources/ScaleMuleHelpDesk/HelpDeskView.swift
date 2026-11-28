@@ -3,7 +3,7 @@ import ScaleMuleCore
 
 /// The app's colours for the help desk screen.
 public struct HelpDeskStyle {
-    /// The person's own messages, the send button and the cursor.
+    /// The Send button, the person's own messages and the cursor.
     public var accent: Color
     /// Text on top of `accent`.
     public var onAccent: Color
@@ -19,82 +19,77 @@ public struct HelpDeskStyle {
     }
 }
 
-/// A conversation with the app's team: the person writes here, the team
-/// answers in its CoralMeet inbox and the answer shows here. The screen is
-/// the same in every app; an app gives it its colours, its team's name and,
-/// in `extra`, any other way to reach the team (an email address, a web page).
+/// Contact Support, the same in every app: a request form. The person
+/// describes the problem in a large box and presses Send; the team answers in
+/// its CoralMeet inbox and the answer shows on this screen, above the form.
+/// Someone who is not signed in also types the address to answer.
+///
+/// An app gives the screen its colours, its team's name and, if it has one,
+/// its support email address. Nothing else differs between apps: there is no
+/// slot for an app's own content, so two apps cannot drift apart.
 ///
 /// The screen sets no navigation title: give it one where you present it.
-public struct HelpDeskView<Extra: View>: View {
+public struct HelpDeskView: View {
     @StateObject private var model: HelpDeskModel
-    @FocusState private var writing: Bool
+    @FocusState private var focus: Field?
     private let teamName: String
     private let app: String
     private let style: HelpDeskStyle
-    private let signedOutNote: String
-    private let extra: Extra
+    private let supportEmail: String?
 
-    private static var bottom: String { "helpDeskBottom" }
+    private enum Field { case email, message }
+    private static var formAnchor: String { "helpDeskForm" }
 
     /// - Parameters:
     ///   - model: the conversation; see `HelpDeskModel`.
     ///   - teamName: who answers, as shown to the person: "Firehosy team".
     ///   - app: a short name for the app, such as `firehosy_ios`, passed to
     ///     the CoralMeet attribution.
-    ///   - signedOutNote: what to say instead of the message box when nobody
-    ///     is signed in. The default asks the person to sign in.
-    ///   - extra: other ways to reach the team, shown under the conversation.
+    ///   - supportEmail: the team's email address, shown in one line under
+    ///     the form as another way to write. Nil shows no such line.
     public init(
         model: @autoclosure @escaping () -> HelpDeskModel,
         teamName: String,
         app: String,
         style: HelpDeskStyle,
-        signedOutNote: String? = nil,
-        @ViewBuilder extra: () -> Extra
+        supportEmail: String? = nil
     ) {
         _model = StateObject(wrappedValue: model())
         self.teamName = teamName
         self.app = app
         self.style = style
-        self.signedOutNote = signedOutNote ?? "Sign in to write to the \(teamName) here."
-        self.extra = extra()
+        self.supportEmail = supportEmail
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.isLoading {
+                        ProgressView()
+                            .tint(style.foreground.opacity(0.6))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else {
                         if model.thread.isEmpty {
-                            intro
+                            heading
                         } else {
-                            ForEach(Array(model.thread.enumerated()), id: \.element.id) { index, message in
-                                bubble(message, endsRun: index == model.thread.count - 1 || model.thread[index + 1].from != message.from)
-                            }
+                            conversation
                         }
-                        if let problem = model.problem {
-                            Label(problem, systemImage: "exclamationmark.circle.fill")
-                                .font(.footnote)
-                                .foregroundColor(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 10)
-                                .accessibilityIdentifier("supportProblem")
+                        if model.canWrite {
+                            form.id(Self.formAnchor)
                         }
-                        extra
-                        PoweredByCoralMeet(app: app, color: style.foreground.opacity(0.55))
-                            .padding(.vertical, 16)
-                        Color.clear.frame(height: 1).id(Self.bottom)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
+                    footer
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: model.thread.count) { _ in
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
-                }
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 24)
             }
-            // Writing here needs an account: the app's site checks who is asking.
-            if model.signedIn { composer }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: model.thread.count) { _ in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.formAnchor, anchor: .bottom) }
+            }
         }
         .background(style.background.ignoresSafeArea())
         .task { await model.watch() }
@@ -102,30 +97,39 @@ public struct HelpDeskView<Extra: View>: View {
 
     // MARK: - Pieces
 
-    private var intro: some View {
-        VStack(spacing: 10) {
-            if model.isLoading {
-                ProgressView().tint(style.foreground.opacity(0.6)).padding(.top, 48)
-            } else {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 40))
-                    .foregroundColor(style.accent)
-                    .padding(.top, 36)
-                    .accessibilityHidden(true)
-                Text("How can we help?")
-                    .font(.title3.weight(.semibold))
-                    .foregroundColor(style.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                Text(model.signedIn ? "Write to the \(teamName). We answer here, usually within a day." : signedOutNote)
-                    .font(.subheadline)
-                    .foregroundColor(style.foreground.opacity(0.65))
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier(model.signedIn ? "supportIntro" : "supportSignedOut")
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("How can we help?")
+                .font(.title2.weight(.bold))
+                .foregroundColor(style.foreground)
+                .accessibilityAddTraits(.isHeader)
+            Text(headingSentence)
+                .font(.body)
+                .foregroundColor(style.foreground.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(model.canWrite ? "supportIntro" : "supportSignedOut")
+        }
+        .padding(.bottom, 22)
+    }
+
+    private var headingSentence: String {
+        if model.signedIn { return "Tell the \(teamName) what happened. We answer here, usually within a day." }
+        if model.asksForEmail { return "Tell the \(teamName) what happened. We answer by email, usually within a day." }
+        return "Sign in to write to the \(teamName) here."
+    }
+
+    private var conversation: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Your messages")
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(style.foreground.opacity(0.55))
+                .padding(.bottom, 10)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(model.thread.enumerated()), id: \.element.id) { index, message in
+                bubble(message, endsRun: index == model.thread.count - 1 || model.thread[index + 1].from != message.from)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 24)
-        .padding(.bottom, 28)
+        .padding(.bottom, 12)
     }
 
     private func bubble(_ message: SupportDeskMessage, endsRun: Bool) -> some View {
@@ -141,60 +145,143 @@ public struct HelpDeskView<Extra: View>: View {
                 .accessibilityIdentifier(mine ? "supportMyMessage" : "supportTeamMessage")
             if endsRun {
                 HStack(spacing: 4) {
-                    if !mine { Text(teamName) }
+                    Text(mine ? "You" : teamName)
                     if let date = message.sentAt { Text(date, style: .time) }
                 }
                 .font(.caption2)
-                .foregroundColor(style.foreground.opacity(0.4))
+                .foregroundColor(style.foreground.opacity(0.45))
             }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        .padding(mine ? .leading : .trailing, 56)
+        .padding(mine ? .leading : .trailing, 48)
         .padding(.bottom, endsRun ? 10 : 3)
     }
 
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $model.draft, axis: .vertical)
-                .lineLimit(1...5)
-                .focused($writing)
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if model.asksForEmail {
+                label("Your email")
+                emailField
+                    .padding(.bottom, 16)
+            }
+
+            label(model.thread.isEmpty ? "Your message" : "Add a message")
+            TextField("", text: $model.draft, prompt: Text("Describe the problem or question").foregroundColor(style.foreground.opacity(0.4)), axis: .vertical)
+                .lineLimit(6...12)
+                .focused($focus, equals: .message)
                 .foregroundColor(style.foreground)
                 .tint(style.accent)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(style.foreground.opacity(0.12), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(14)
+                .background(style.foreground.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(style.foreground.opacity(focus == .message ? 0.45 : 0.18), lineWidth: 1))
+                .accessibilityLabel(model.thread.isEmpty ? "Your message" : "Add a message")
                 .accessibilityIdentifier("supportMessage")
+
+            if model.draft.count > HelpDeskModel.maxLength - 200 {
+                Text("\(model.draft.count) of \(HelpDeskModel.maxLength) characters")
+                    .font(.caption)
+                    .foregroundColor(model.draft.count > HelpDeskModel.maxLength ? .red : style.foreground.opacity(0.5))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.top, 6)
+            }
+
+            if let problem = model.problem {
+                Label(problem, systemImage: "exclamationmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("supportProblem")
+            } else if let confirmation = model.confirmation {
+                Label(confirmation, systemImage: "checkmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundColor(style.foreground.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("supportSent")
+            }
+
             Button {
+                focus = nil
                 Task { await model.send() }
             } label: {
-                if model.isSending {
-                    ProgressView().tint(style.accent).frame(width: 34, height: 34)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 34))
-                        .foregroundColor(model.canSend ? style.accent : style.foreground.opacity(0.25))
+                ZStack {
+                    if model.isSending {
+                        ProgressView().tint(style.onAccent)
+                    } else {
+                        Text("Send")
+                            .font(.headline)
+                            .foregroundColor(model.canSend ? style.onAccent : style.foreground.opacity(0.45))
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .background(model.canSend || model.isSending ? style.accent : style.foreground.opacity(0.14), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
+            .buttonStyle(.plain)
             .disabled(!model.canSend)
+            .padding(.top, 16)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("supportSend")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(style.background)
     }
-}
 
-public extension HelpDeskView where Extra == EmptyView {
-    /// The help desk with no other way to reach the team under it.
-    init(model: @autoclosure @escaping () -> HelpDeskModel, teamName: String, app: String, style: HelpDeskStyle, signedOutNote: String? = nil) {
-        self.init(model: model(), teamName: teamName, app: app, style: style, signedOutNote: signedOutNote) { EmptyView() }
+    private var emailField: some View {
+        TextField("", text: $model.replyEmail, prompt: Text(verbatim: "name@example.com").foregroundColor(style.foreground.opacity(0.4)))
+            .focused($focus, equals: .email)
+            .submitLabel(.next)
+            .onSubmit { focus = .message }
+            #if os(iOS)
+            .keyboardType(.emailAddress)
+            .textContentType(.emailAddress)
+            .textInputAutocapitalization(.never)
+            #endif
+            .autocorrectionDisabled()
+            .foregroundColor(style.foreground)
+            .tint(style.accent)
+            .padding(14)
+            .background(style.foreground.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(style.foreground.opacity(focus == .email ? 0.45 : 0.18), lineWidth: 1))
+            .accessibilityLabel("Your email")
+            .accessibilityIdentifier("supportReplyEmail")
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(style.foreground.opacity(0.55))
+            .padding(.bottom, 8)
+            .accessibilityHidden(true)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 14) {
+            if let supportEmail, let mail = URL(string: "mailto:\(supportEmail)") {
+                HStack(spacing: 4) {
+                    Text("Or email")
+                        .foregroundColor(style.foreground.opacity(0.55))
+                    Link(destination: mail) { Text(verbatim: supportEmail) }
+                        .foregroundColor(style.accent)
+                        .accessibilityIdentifier("supportEmail")
+                }
+                .font(.footnote)
+            }
+            PoweredByCoralMeet(app: app, color: style.foreground.opacity(0.55))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 28)
     }
 }
 
 public extension HelpDeskModel {
-    /// The conversation carried by `desk` (the app's own site).
+    /// The conversation carried by `desk` (the app's own site). Signed out,
+    /// the person writes as a guest and gives the address to answer.
     convenience init(desk: SupportDeskService, signedIn: Bool = true) {
-        self.init(signedIn: signedIn, load: { await desk.messages() }, send: { await desk.send($0) })
+        self.init(
+            signedIn: signedIn,
+            load: { await desk.messages() },
+            send: { await desk.send($0) },
+            sendAsGuest: { text, email in await desk.sendAsGuest(text, replyTo: email) }
+        )
     }
 }

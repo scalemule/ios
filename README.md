@@ -43,7 +43,7 @@ Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemu
 | `ScaleMuleFeed` | Full-screen paging feed with cell reuse (`FeedPager`), reports the posts coming next for preloading |
 | `ScaleMuleCommerce` | Digital gifts, inventory, StoreKit credit packs, durable purchase/gift recovery and shared SwiftUI views |
 | `ScaleMuleSafety` | Versioned consent (Terms, Privacy, licences), reporting content, blocking people, support messages |
-| `ScaleMuleHelpDesk` | A conversation with the app's team, answered in CoralMeet: the service, the ready screen and the CoralMeet attribution |
+| `ScaleMuleHelpDesk` | Contact Support, answered in CoralMeet: the service, the ready request form (signed in or not) and the CoralMeet attribution |
 | `ScaleMuleProfiles` | Add, change or remove your profile photo; other people's names and photos, cached |
 | `ScaleMuleMediaPosts` | A photo and video feed kit: `MediaPost`, `MediaPostPublisher`, `SocialFeedModel` (everyone / mine / nearby, saved first page, new-post polling, likes, hiding), `RemotePhotoView`, `RemoteVideoView`, `ProfileAvatarView` |
 
@@ -227,31 +227,39 @@ What the site's route must do:
 - Refuse with `{ "code", "message" }`, where `message` is a plain sentence the
   app can show. A 401 makes the SDK renew the token and try once more.
 - Keep the conversation in HttpOnly cookies; `URLSession.shared` stores them.
+- Someone who is not signed in (`desk.sendAsGuest(text, replyTo: email)`):
+  `POST { "content", "email", "device" }` with no `Authorization` header.
+  Start a new conversation that names the address to answer and says it was
+  typed, not checked; limit how many one sender can start; answer
+  `{ "message": { … } }`. A site that does not offer this answers 401.
 
 ### The ready screen
 
-`HelpDeskView` is the whole conversation screen: the thread, the message
-box, plain sentences when something fails, and "Powered by CoralMeet" with
-the CoralMeet mark. An app gives it its colours, its team's name and, if it
-has one, another way to reach the team.
+`HelpDeskView` is Contact Support, the same in every app: a request form.
+"How can we help?", one sentence, a large message box and a Send button.
+Earlier messages and the team's answers show above the form. Someone who is
+not signed in also types the address to answer. Under the form: the team's
+email address if the app has one, and "Powered by CoralMeet" with the
+CoralMeet mark.
 
 ```swift
 HelpDeskView(
     model: HelpDeskModel(desk: desk, signedIn: currentUser != nil),
     teamName: "Firehosy team",
     app: "firehosy_ios",                       // tells coralmeet.com where a visitor came from
-    style: HelpDeskStyle(accent: Brand.mint, onAccent: Brand.evergreen)
-) {
-    SupportEmailCard()                         // optional: shown under the conversation
-}
+    style: HelpDeskStyle(accent: Brand.mint, onAccent: Brand.evergreen),
+    supportEmail: "support@firehosy.com"       // optional: one line under the form
+)
 .navigationTitle("Contact Support")
 ```
 
-- Signed out, the screen shows no message box and says to sign in
-  (`signedOutNote` replaces that sentence).
+- An app gives the screen its colours, its team's name and its support email.
+  There is no slot for an app's own content: the screen must not differ from
+  one app to the next.
 - The screen reads the conversation when it opens and again every 15 seconds
   while it is open. A message that could not be sent stays in the box.
-- `HelpDeskModel(load:send:)` takes any two calls, for previews and UI tests.
+- `HelpDeskModel(load:send:sendAsGuest:)` takes any calls, for previews and
+  UI tests. With no `sendAsGuest`, a signed-out person is asked to sign in.
 - `PoweredByCoralMeet(app:)` is also a view of its own, for any other screen
   whose conversations CoralMeet carries. The mark ships inside the SDK; do not
   recolour it.
