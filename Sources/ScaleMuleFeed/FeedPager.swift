@@ -355,7 +355,6 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
         guard let zoom else { return }
         self.zoom = nil
         collectionView.isScrollEnabled = true
-        activity.zoomedID = nil
         let cell = zoom.cell, layer = zoom.cell.layer, count = zoomCount
         let from = layer.sublayerTransform
         CATransaction.begin()
@@ -366,6 +365,9 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
             // Unless it is being pinched again already.
             guard let self, self.zoomCount == count else { return }
             cell?.clipsToBounds = false
+            // What lies over the picture returns once it is back in place,
+            // not while it is still shrinking.
+            self.activity.zoomedID = nil
         }
         if animated, !UIAccessibility.isReduceMotionEnabled, !CATransform3DIsIdentity(from) {
             let spring = CASpringAnimation(keyPath: "sublayerTransform")
