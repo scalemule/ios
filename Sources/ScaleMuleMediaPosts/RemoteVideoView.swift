@@ -2,6 +2,7 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import ScaleMuleFeed
 import ScaleMulePhotos
 import ScaleMuleVideos
 
@@ -22,6 +23,9 @@ import ScaleMuleVideos
 /// video (`CaptionPreferences`). They sit `captionBottomInset` above the
 /// bottom, or pass `caption` to draw `VideoCaptionView` in your own layout,
 /// for example just above the post's name and place.
+///
+/// While the post is pinched larger in a `FeedPager`, the buttons and the
+/// caption step aside; the video keeps playing.
 public struct RemoteVideoView: View {
     /// Text shown over the video.
     public struct Labels: Sendable {
@@ -68,6 +72,7 @@ public struct RemoteVideoView: View {
     @State private var firstFrameReady = false
     @State private var showsBuffering = false
     @ObservedObject private var captionPreferences: CaptionPreferences
+    @Environment(\.feedPostIsZoomed) private var zoomed
 
     /// - Parameters:
     ///   - landscape: wider than tall: shown whole over a blurred copy of the poster.
@@ -191,6 +196,7 @@ public struct RemoteVideoView: View {
             .padding(.top, topInset + muteButtonTop)
             .padding(.trailing, 16)
             .accessibilityLabel(muted ? labels.unmute : labels.mute)
+            .opacity(zoomed ? 0 : 1)
         }
         .overlay(alignment: .topTrailing) {
             if model.hasCaptions {
@@ -208,6 +214,7 @@ public struct RemoteVideoView: View {
                 .padding(.trailing, 16)
                 .accessibilityLabel(showing ? labels.hideCaptions : labels.showCaptions)
                 .accessibilityIdentifier("captionsButton")
+                .opacity(zoomed ? 0 : 1)
             }
         }
         .overlay(alignment: .bottom) {
@@ -215,8 +222,10 @@ public struct RemoteVideoView: View {
                 VideoCaptionView(shown)
                     .padding(.horizontal, 24)
                     .padding(.bottom, captionBottomInset)
+                    .opacity(zoomed ? 0 : 1)
             }
         }
+        .animation(.easeOut(duration: 0.15), value: zoomed)
         .onChange(of: firstFrameReady) { ready in if ready { onReady?() } }
         .task(id: waitsForFirstFrame) {
             showsBuffering = false

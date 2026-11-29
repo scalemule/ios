@@ -53,6 +53,21 @@ private struct StatefulPager: View {
     }
 }
 
+/// A post that says whether it is being pinched larger.
+private struct ZoomPostView: View {
+    let post: Post
+    @StateObject private var tracker = Tracker()
+    @Environment(\.feedPostIsZoomed) private var zoomed
+
+    var body: some View {
+        Color.gray
+            .onChange(of: zoomed) { Zoomed.posts[post.id] = $0 }
+    }
+}
+
+@MainActor
+private enum Zoomed { static var posts: [Int: Bool] = [:] }
+
 @MainActor
 private final class VideoUpdates: ObservableObject {
     @Published var revision = 0
@@ -61,13 +76,14 @@ private final class VideoUpdates: ObservableObject {
 private struct VideoPager: View {
     let ids: [String]
     let videos: VideosService
+    var maximumZoom: CGFloat = 1
     @ObservedObject var updates: VideoUpdates
     @State private var active: String?
 
     private struct Video: Identifiable { let id: String }
 
     var body: some View {
-        FeedPager(items: ids.map(Video.init), activeID: $active,
+        FeedPager(items: ids.map(Video.init), activeID: $active, maximumZoom: maximumZoom,
                   onUpcoming: { VideoPreloader.shared.preload($0.map(\.id), videos: videos) },
                   onActiveChanged: { VideoPreloader.shared.activate($0?.id) }) { item, isActive in
             RemoteVideoView(videoId: item.id, size: CGSize(width: 390, height: 844),
@@ -259,6 +275,184 @@ final class FeedPagerTests: XCTestCase {
         XCTAssertEqual(active, 30, "a queued publish for page 20 must not override page 30")
         XCTAssertEqual(upcoming, [31, 32, 33, 34])
         window.isHidden = true
+    }
+
+    // MARK: - Pinch to enlarge
+
+    func testEnlargingKeepsThePinchedPointUnderTheFingers() {
+        let anchor = CGPoint(x: -120, y: 200), moved = CGPoint(x: 30, y: -45)
+        let transform = FeedZoomGeometry.transform(scale: 3, anchor: anchor, translation: moved)
+        // sublayerTransform works from the cell's centre, as these points do.
+        let pinched = anchor.applying(transform)
+        XCTAssertEqual(pinched.x, anchor.x + moved.x, accuracy: 0.001)
+        XCTAssertEqual(pinched.y, anchor.y + moved.y, accuracy: 0.001)
+        let other = CGPoint(x: 10, y: 10).applying(transform)
+        XCTAssertEqual(other.x - pinched.x, (10 - anchor.x) * 3, accuracy: 0.001, "everything else is three times as far from it")
+        XCTAssertTrue(FeedZoomGeometry.transform(scale: 1, anchor: anchor, translation: .zero).isIdentity)
+    }
+
+    func testPinchStaysWithinItsLimitsAndAnswersAtOnceWhenReversed() {
+        var base: CGFloat = 1
+        XCTAssertEqual(FeedZoomGeometry.clamped(raw: 2, base: &base, maximum: 4), 2)
+        XCTAssertEqual(FeedZoomGeometry.clamped(raw: 9, base: &base, maximum: 4), 4, "never past the limit")
+        XCTAssertEqual(FeedZoomGeometry.clamped(raw: 8.1, base: &base, maximum: 4), 3.6, accuracy: 0.001, "closing the fingers shrinks it at once")
+        XCTAssertEqual(FeedZoomGeometry.clamped(raw: 0.5, base: &base, maximum: 4), 1, "never smaller than the screen")
+        XCTAssertEqual(FeedZoomGeometry.clamped(raw: 0.6, base: &base, maximum: 4), 1.2, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testAPagerWithoutZoomHasNoPinchRecognizer() async throws {
+        var active: Int?
+        let pager = FeedPager(items: (0..<5).map(Post.init), activeID: Binding(get: { active }, set: { active = $0 })) { post, isActive in
+            PostView(post: post, isActive: isActive)
+        }
+        let controller = FeedPagerController(pager: pager)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let collection = try XCTUnwrap(Self.find(UICollectionView.self, in: controller.view))
+        XCTAssertFalse((collection.gestureRecognizers ?? []).contains { $0.delegate === controller },
+                       "a feed that does not allow pinching pays nothing for it")
+        controller.beginZoom(at: CGPoint(x: 100, y: 100))
+        controller.updateZoom(scale: 2, at: CGPoint(x: 100, y: 100))
+        let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
+        XCTAssertTrue(CATransform3DIsIdentity(cell.layer.sublayerTransform))
+        XCTAssertTrue(collection.isScrollEnabled)
+    }
+
+    @MainActor
+    func testPinchEnlargesOnlyThePostOnScreenAndPutsEverythingBack() async throws {
+        Alive.count = 0
+        Alive.most = 0
+        Created.total = 0
+        Zoomed.posts = [:]
+        var active: Int?
+        var zoomed: [Int] = []
+        let pager = FeedPager(items: (0..<50).map(Post.init), activeID: Binding(get: { active }, set: { active = $0 }),
+                              maximumZoom: 4, onZoom: { zoomed.append($0.id) }) { post, _ in
+            ZoomPostView(post: post)
+        }
+        let controller = FeedPagerController(pager: pager)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let collection = try XCTUnwrap(Self.find(UICollectionView.self, in: controller.view))
+        XCTAssertEqual((collection.gestureRecognizers ?? []).filter { $0.delegate === controller }.count, 1)
+        let height = collection.bounds.height
+        collection.setContentOffset(CGPoint(x: 0, y: height * 7), animated: false)
+        collection.layoutIfNeeded()
+        collection.delegate?.scrollViewDidScroll?(collection)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let created = Created.total, alive = Alive.count
+        let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 7, section: 0)))
+        let contentFrame = cell.contentView.frame
+
+        // Two fingers drift a few points before a pinch starts: the feed goes back to its post.
+        collection.setContentOffset(CGPoint(x: 0, y: height * 7 + 6), animated: false)
+        let fingers = CGPoint(x: 95, y: 622) // 100 left of and 200 below the centre
+        controller.beginZoom(at: fingers)
+        XCTAssertEqual(collection.contentOffset.y, height * 7, accuracy: 0.5)
+        XCTAssertFalse(collection.isScrollEnabled, "the feed holds still under a pinch")
+        controller.updateZoom(scale: 3, at: CGPoint(x: fingers.x + 20, y: fingers.y - 30))
+        let transform = CATransform3DGetAffineTransform(cell.layer.sublayerTransform)
+        XCTAssertEqual(transform.a, 3, accuracy: 0.001)
+        XCTAssertEqual(transform.tx, -100 * (1 - 3) + 20, accuracy: 0.5)
+        XCTAssertEqual(transform.ty, 200 * (1 - 3) - 30, accuracy: 0.5)
+        XCTAssertTrue(cell.transform.isIdentity)
+        XCTAssertEqual(cell.contentView.frame, contentFrame, "enlarged by the compositor: no view changes its frame")
+        controller.updateZoom(scale: 30, at: fingers)
+        XCTAssertEqual(CATransform3DGetAffineTransform(cell.layer.sublayerTransform).a, 4, accuracy: 0.001)
+        // One finger lifts: the middle of the touches jumps, the post does not.
+        let before = CATransform3DGetAffineTransform(cell.layer.sublayerTransform)
+        controller.updateZoom(scale: 30, at: CGPoint(x: 300, y: 200), touches: 1)
+        let after = CATransform3DGetAffineTransform(cell.layer.sublayerTransform)
+        XCTAssertEqual(after.tx, before.tx, accuracy: 0.001)
+        XCTAssertEqual(after.ty, before.ty, accuracy: 0.001)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(Zoomed.posts[7], true, "the post hears it is enlarged, to hide what lies over the picture")
+        XCTAssertNil(Zoomed.posts[8], "the posts around it do not")
+        for sibling in collection.visibleCells where sibling !== cell {
+            XCTAssertTrue(CATransform3DIsIdentity(sibling.layer.sublayerTransform))
+        }
+
+        controller.endZoom(animated: true)
+        XCTAssertTrue(CATransform3DIsIdentity(cell.layer.sublayerTransform), "it springs back from where it was")
+        XCTAssertNotNil(cell.layer.animation(forKey: FeedPagerCell.zoomAnimationKey))
+        XCTAssertTrue(collection.isScrollEnabled, "the feed scrolls again as soon as the fingers lift")
+        XCTAssertEqual(zoomed, [7])
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertNil(cell.layer.animation(forKey: FeedPagerCell.zoomAnimationKey))
+        XCTAssertFalse(cell.clipsToBounds)
+        XCTAssertEqual(Zoomed.posts[7], false)
+        XCTAssertEqual(Created.total, created, "a pinch draws no post again")
+        XCTAssertEqual(Alive.count, alive)
+
+        // A pinch that never enlarged anything is not counted, and a reused cell starts plain.
+        controller.beginZoom(at: fingers)
+        controller.updateZoom(scale: 1.02, at: fingers)
+        controller.endZoom(animated: true)
+        XCTAssertEqual(zoomed, [7])
+        controller.beginZoom(at: fingers)
+        controller.updateZoom(scale: 2, at: fingers)
+        cell.prepareForReuse()
+        XCTAssertTrue(CATransform3DIsIdentity(cell.layer.sublayerTransform))
+        controller.endZoom(animated: false)
+        XCTAssertTrue(collection.isScrollEnabled)
+    }
+
+    @MainActor
+    func testEnlargingAPlayingVideoKeepsItsLayerPlayerAndItem() async throws {
+        PlaybackAnalytics.isEnabled = false
+        defer { PlaybackAnalytics.isEnabled = true }
+        MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 404, json: "{}") }
+        let (app, _) = createTestClient()
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        let ids = (0..<3).map { _ in UUID().uuidString }
+        for id in ids { VideoFileCache.keep(clip, for: id) }
+        let host = UIHostingController(rootView: VideoPager(ids: ids, videos: VideosService(app: app), maximumZoom: 4, updates: VideoUpdates()).ignoresSafeArea())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            VideoPreloader.shared.clear()
+            ids.forEach(VideoFileCache.remove)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let collection = try XCTUnwrap(Self.find(UICollectionView.self, in: host.view))
+        let controller = try XCTUnwrap(collection.delegate as? FeedPagerZooming)
+        let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let deadline = Date().addingTimeInterval(5)
+        while Self.find(PlayerLayerView.PlayerUIView.self, in: cell)?.playerLayer.isReadyForDisplay != true, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let surface = try XCTUnwrap(Self.find(PlayerLayerView.PlayerUIView.self, in: cell))
+        let player = try XCTUnwrap(surface.playerLayer.player)
+        let item = try XCTUnwrap(player.currentItem)
+        let layerSize = surface.playerLayer.bounds.size
+        for round in 0..<3 {
+            controller.beginZoom(at: CGPoint(x: 200, y: 400), touches: 2)
+            for step in 1...10 {
+                controller.updateZoom(scale: 1 + CGFloat(step) * 0.3, at: CGPoint(x: 200 + step, y: 400 - step), touches: 2)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(CATransform3DGetAffineTransform(cell.layer.sublayerTransform).a, 4, accuracy: 0.001)
+            XCTAssertTrue(Self.find(PlayerLayerView.PlayerUIView.self, in: cell) === surface, "round \(round): enlarging must not remount the video layer")
+            XCTAssertTrue(surface.playerLayer.player === player)
+            XCTAssertTrue(player.currentItem === item, "an enlarged video is the same stream, not a new one")
+            XCTAssertEqual(surface.playerLayer.bounds.size, layerSize, "the video layer keeps its size, so the stream keeps its quality level")
+            XCTAssertTrue(surface.playerLayer.isReadyForDisplay)
+            XCTAssertGreaterThan(player.rate, 0, "it keeps playing")
+            controller.endZoom(animated: true)
+            try await Task.sleep(for: .milliseconds(120))
+            XCTAssertTrue(Self.find(PlayerLayerView.PlayerUIView.self, in: cell) === surface)
+            XCTAssertTrue(player.currentItem === item)
+        }
     }
 
     private static func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {

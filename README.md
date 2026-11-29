@@ -523,6 +523,15 @@ FeedPager(items: posts, activeID: $activeId, lookahead: 4, loadMoreDistance: 8,
 - `PhotoImageCache` keeps decoded pictures within a byte budget, decodes
   them off the main thread and drops them on a memory warning (disk copies
   stay).
+- Pinch to enlarge: pass `maximumZoom: 4` and people can pinch the post on
+  screen up to four times larger; it follows their fingers and springs back
+  when they let go. The post is only drawn larger (the same picture, the
+  same playing video: nothing is loaded, decoded or laid out again), the
+  feed holds still meanwhile, and a pager left at the default of 1 has no
+  pinch recognizer at all. The whole post is enlarged, so hide what lies
+  over the picture while `@Environment(\.feedPostIsZoomed)` is true
+  (`RemoteVideoView` and wide photos do this for their own buttons).
+  `onZoom` reports each enlarging pinch for usage analytics.
 - `VideoPreloader` prepares up to four muted, paused players, requests a
   one-second forward buffer and runs AVFoundation preroll once ready. It
   also caches decoded posters. `bufferedIds` contains completed prerolls;

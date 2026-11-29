@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
+import ScaleMuleFeed
 import ScaleMulePhotos
 
 /// A ScaleMule Photos picture at a fixed size, for feeds. It starts from the
@@ -224,6 +225,8 @@ private struct PannedPhoto: View {
     let onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Pinched larger in a `FeedPager`: it holds still and the bar steps aside.
+    @Environment(\.feedPostIsZoomed) private var zoomed
     @State private var position = ScrollPosition(idType: Never.self)
     @State private var scrolledX: CGFloat = 0
     @State private var showHint = false
@@ -250,6 +253,7 @@ private struct PannedPhoto: View {
             .scrollPosition($position)
             .defaultScrollAnchor(.center)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .scrollDisabled(zoomed)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in
                 scrolledX = x
             }
@@ -258,6 +262,7 @@ private struct PannedPhoto: View {
             if travel > 0 {
                 positionBar
                     .position(x: size.width / 2, y: size.height - indicatorBottom)
+                    .opacity(zoomed ? 0 : 1)
             }
 
             if showHint, let hint {
