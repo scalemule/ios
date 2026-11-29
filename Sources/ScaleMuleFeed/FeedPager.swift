@@ -9,6 +9,12 @@ import UIKit
 /// come next, so an app can preload them (`PhotoPrefetcher`,
 /// `VideoPreloader`).
 ///
+/// With `maximumZoom` above 1, people can pinch the post on screen larger;
+/// it follows their fingers and springs back when they let go. The post is
+/// only drawn larger (nothing is loaded or laid out again), and no pinch
+/// recognizer exists when it is off. Posts read
+/// `@Environment(\.feedPostIsZoomed)` to hide what lies over the picture.
+///
 /// SwiftUI environment objects do not reach the cells (they live in
 /// UIKit); pass what a post needs into `content`, or attach
 /// `.environmentObject` there.
@@ -21,6 +27,9 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
     /// `onNearEnd` is called this many posts before the end, so the next
     /// page is there before anyone reaches it.
     public var loadMoreDistance: Int
+    /// Above 1, a pinch enlarges the post on screen up to this many times
+    /// until the fingers lift. 1 (the default): no pinching.
+    public var maximumZoom: CGFloat
     /// Called when the posts after the one on screen change (nearest first).
     public var onUpcoming: ([Item]) -> Void
     /// Synchronous handoff before the preload window moves past this item.
@@ -29,6 +38,8 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
     public var onNearEnd: () -> Void
     /// Pull to refresh, when given.
     public var onRefresh: (() async -> Void)?
+    /// Called once when a pinch that enlarged a post ends (usage analytics).
+    public var onZoom: (Item) -> Void
     /// A post; `isActive` is true while it is the one on screen.
     public var content: (Item, Bool) -> Content
 
@@ -37,20 +48,24 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
         activeID: Binding<Item.ID?>,
         lookahead: Int = 4,
         loadMoreDistance: Int = 8,
+        maximumZoom: CGFloat = 1,
         onUpcoming: @escaping ([Item]) -> Void = { _ in },
         onActiveChanged: @escaping (Item?) -> Void = { _ in },
         onNearEnd: @escaping () -> Void = {},
         onRefresh: (() async -> Void)? = nil,
+        onZoom: @escaping (Item) -> Void = { _ in },
         @ViewBuilder content: @escaping (Item, Bool) -> Content
     ) {
         self.items = items
         _activeID = activeID
         self.lookahead = lookahead
         self.loadMoreDistance = loadMoreDistance
+        self.maximumZoom = maximumZoom
         self.onUpcoming = onUpcoming
         self.onActiveChanged = onActiveChanged
         self.onNearEnd = onNearEnd
         self.onRefresh = onRefresh
+        self.onZoom = onZoom
         self.content = content
     }
 
@@ -68,6 +83,8 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
 @MainActor
 private final class FeedActivity<ID: Hashable>: ObservableObject {
     @Published var activeID: ID?
+    /// The post being pinched larger; changes only when a pinch starts or ends.
+    @Published var zoomedID: ID?
 }
 
 private struct FeedPostContent<Item: Identifiable, Content: View>: View where Item.ID: Hashable {
@@ -75,12 +92,15 @@ private struct FeedPostContent<Item: Identifiable, Content: View>: View where It
     @ObservedObject var activity: FeedActivity<Item.ID>
     let content: (Item, Bool) -> Content
 
-    var body: some View { content(item, item.id == activity.activeID) }
+    var body: some View {
+        content(item, item.id == activity.activeID)
+            .environment(\.feedPostIsZoomed, item.id == activity.zoomedID)
+    }
 }
 
 /// The UIKit side of `FeedPager`.
 @MainActor
-public final class FeedPagerController<Item: Identifiable, Content: View>: UIViewController, UICollectionViewDelegate where Item.ID: Hashable & Sendable {
+public final class FeedPagerController<Item: Identifiable, Content: View>: UIViewController, UICollectionViewDelegate, UIGestureRecognizerDelegate, FeedPagerZooming where Item.ID: Hashable & Sendable {
     private var pager: FeedPager<Item, Content>
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, Item.ID>!
@@ -90,6 +110,24 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     private let activity = FeedActivity<Item.ID>()
     private var lastUpcoming: [Item.ID] = []
     private var lastPublishedActive: Item.ID?
+    private var pinch: UIPinchGestureRecognizer?
+    private var zoom: Zoom?
+    private var zoomCount = 0
+
+    /// A post being pinched larger.
+    private struct Zoom {
+        let id: Item.ID
+        let cell: UICollectionViewCell
+        /// The point first pinched, from the post's centre.
+        let anchor: CGPoint
+        /// Where the fingers were when they had not moved the post yet.
+        var origin: CGPoint
+        var translation: CGPoint = .zero
+        var touches: Int
+        var scaleBase: CGFloat = 1
+        var scale: CGFloat = 1
+        var largest: CGFloat = 1
+    }
 
     init(pager: FeedPager<Item, Content>) {
         self.pager = pager
@@ -118,7 +156,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
         collectionView.accessibilityIdentifier = "feedPager"
         view.addSubview(collectionView)
 
-        let registration = UICollectionView.CellRegistration<UICollectionViewCell, Item.ID> { [weak self] cell, _, id in
+        let registration = UICollectionView.CellRegistration<FeedPagerCell, Item.ID> { [weak self] cell, _, id in
             guard let self, let item = self.itemsByID[id] else { return }
             let activity = self.activity, content = self.pager.content
             cell.contentConfiguration = UIHostingConfiguration {
@@ -132,16 +170,24 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
             collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
         }
         if pager.onRefresh != nil { addRefreshControl() }
+        updatePinch()
         apply(pager.items)
+    }
+
+    override public func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        endZoom(animated: false)
     }
 
     func update(_ pager: FeedPager<Item, Content>) {
         self.pager = pager
         guard isViewLoaded else { return }
         if pager.onRefresh != nil, collectionView.refreshControl == nil { addRefreshControl() }
+        updatePinch()
         apply(pager.items)
         if let wanted = pager.activeID, wanted != active, wanted != lastPublishedActive,
            let index = order.firstIndex(of: wanted) {
+            endZoom(animated: false)
             collectionView.scrollToItem(at: IndexPath(item: index, section: 0), at: .top, animated: false)
             setActive(wanted)
         }
@@ -156,6 +202,8 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
         snapshot.appendSections([0])
         snapshot.appendItems(ids)
         let sameOrder = ids == order
+        // An enlarged post stays put only while the list around it does.
+        if !sameOrder { endZoom(animated: false) }
         order = ids
         if sameOrder {
             // Do not carry reconfiguration identifiers from older snapshots.
@@ -220,6 +268,123 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate { setActive(currentID()) }
+    }
+
+    // MARK: - Pinch to enlarge
+
+    /// The recognizer exists only for a pager that allows pinching.
+    private func updatePinch() {
+        let wanted = pager.maximumZoom > 1
+        if wanted, pinch == nil {
+            let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+            recognizer.delegate = self
+            collectionView.addGestureRecognizer(recognizer)
+            pinch = recognizer
+        }
+        pinch?.isEnabled = wanted
+    }
+
+    public func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer === pinch else { return true }
+        // Not while the feed is still gliding to a post or reloading.
+        return active != nil && !collectionView.isDecelerating && collectionView.refreshControl?.isRefreshing != true
+    }
+
+    public func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Two fingers also scroll; the pinch takes over when it starts.
+        recognizer === pinch
+    }
+
+    @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            beginZoom(at: recognizer.location(in: view), touches: recognizer.numberOfTouches)
+        case .changed:
+            updateZoom(scale: recognizer.scale, at: recognizer.location(in: view), touches: recognizer.numberOfTouches)
+        case .ended, .cancelled, .failed:
+            endZoom(animated: true)
+        default:
+            break
+        }
+    }
+
+    /// `point` is between the fingers, in this controller's view.
+    func beginZoom(at point: CGPoint, touches: Int = 2) {
+        guard zoom == nil, pager.maximumZoom > 1, let active, let index = order.firstIndex(of: active) else { return }
+        // The feed rests on this post while it is enlarged.
+        let pan = collectionView.panGestureRecognizer
+        if pan.isEnabled { pan.isEnabled = false; pan.isEnabled = true }
+        collectionView.isScrollEnabled = false
+        let page = CGPoint(x: 0, y: CGFloat(index) * collectionView.bounds.height)
+        if collectionView.contentOffset != page { collectionView.setContentOffset(page, animated: false) }
+        guard let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) else {
+            collectionView.isScrollEnabled = true
+            return
+        }
+        let inCell = view.convert(point, to: cell)
+        let anchor = CGPoint(x: inCell.x - cell.bounds.midX, y: inCell.y - cell.bounds.midY)
+        zoomCount += 1
+        cell.layer.removeAnimation(forKey: FeedPagerCell.zoomAnimationKey)
+        cell.clipsToBounds = true
+        zoom = Zoom(id: active, cell: cell, anchor: anchor, origin: point, touches: touches)
+        activity.zoomedID = active
+    }
+
+    /// `scale` is the pinch recognizer's own, 1 when the pinch began.
+    func updateZoom(scale raw: CGFloat, at point: CGPoint, touches: Int = 2) {
+        guard var zoom else { return }
+        if touches != zoom.touches {
+            // A finger lifted or came back: the middle jumps, the post does not.
+            zoom.origin = CGPoint(x: point.x - zoom.translation.x, y: point.y - zoom.translation.y)
+            zoom.touches = touches
+        }
+        zoom.translation = CGPoint(x: point.x - zoom.origin.x, y: point.y - zoom.origin.y)
+        zoom.scale = FeedZoomGeometry.clamped(raw: raw, base: &zoom.scaleBase, maximum: pager.maximumZoom)
+        zoom.largest = max(zoom.largest, zoom.scale)
+        self.zoom = zoom
+        let transform = FeedZoomGeometry.transform(scale: zoom.scale, anchor: zoom.anchor, translation: zoom.translation)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Drawn larger by the compositor. Its views keep their frames, so
+        // nothing is laid out, loaded or decoded again.
+        zoom.cell.layer.sublayerTransform = CATransform3DMakeAffineTransform(transform)
+        CATransaction.commit()
+    }
+
+    func endZoom(animated: Bool) {
+        guard let zoom else { return }
+        self.zoom = nil
+        collectionView.isScrollEnabled = true
+        let cell = zoom.cell, layer = zoom.cell.layer, count = zoomCount
+        let from = layer.sublayerTransform
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = CATransform3DIdentity
+        CATransaction.commit()
+        let settled: () -> Void = { [weak self, weak cell] in
+            // Unless it is being pinched again already.
+            guard let self, self.zoomCount == count else { return }
+            cell?.clipsToBounds = false
+            // What lies over the picture returns once it is back in place,
+            // not while it is still shrinking.
+            self.activity.zoomedID = nil
+        }
+        if animated, !UIAccessibility.isReduceMotionEnabled, !CATransform3DIsIdentity(from) {
+            let spring = CASpringAnimation(keyPath: "sublayerTransform")
+            spring.fromValue = NSValue(caTransform3D: from)
+            spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            spring.stiffness = 400
+            spring.damping = 40
+            spring.duration = spring.settlingDuration
+            CATransaction.begin()
+            CATransaction.setCompletionBlock(settled)
+            layer.add(spring, forKey: FeedPagerCell.zoomAnimationKey)
+            CATransaction.commit()
+        } else {
+            layer.removeAnimation(forKey: FeedPagerCell.zoomAnimationKey)
+            settled()
+        }
+        if zoom.largest > 1.05, let item = itemsByID[zoom.id] { pager.onZoom(item) }
     }
 
     // MARK: - Refresh
