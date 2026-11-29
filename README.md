@@ -46,6 +46,7 @@ Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemu
 | `ScaleMuleHelpDesk` | Contact Support, answered in CoralMeet: the service, the ready request form (signed in or not) and the CoralMeet attribution |
 | `ScaleMuleProfiles` | Add, change or remove your profile photo; other people's names and photos, cached |
 | `ScaleMuleMediaPosts` | A photo and video feed kit: `MediaPost`, `MediaPostPublisher`, `SocialFeedModel` (everyone / mine / nearby, saved first page, new-post polling, likes, hiding), `RemotePhotoView`, `RemoteVideoView`, `ProfileAvatarView` |
+| `ScaleMuleCommunityMaps` | Community map guides: a guide's towns and places, a town drawn from its atlas with glowing streets (`AtlasMapView`), sharing a place at street level with photos or video |
 
 ## Quick Start
 
@@ -284,6 +285,38 @@ HelpDeskView(
 
 `SupportService` (ScaleMule Feedback, in Safety) is still there for apps that
 have Feedback switched on.
+
+## Community map guides (CommunityMaps)
+
+A guide is a map of places people share (holiday lights, for one). `ScaleMuleCommunityMaps` reads a guide, draws a town the way the guide's website does, and sends a place with photos or video from the phone. Reading needs no sign-in.
+
+```swift
+import ScaleMuleCommunityMaps
+
+let maps = CommunityMapsService(app: app, collection: "holiday-lights-2026")
+let guide = await maps.load()                       // towns, categories, sharing permissions
+let places = await maps.allPlaces(area: townId)     // what is on the map
+let atlas = try JSONDecoder().decode(MapAtlas.self, from: atlasFile)  // the town's <town>-atlas.json
+
+AtlasMapView(atlas: atlas, places: places, illustrated: true,
+             onStreet: { street in /* the places on a glowing street */ },
+             onPlace: { place in /* a park, a plaza */ })
+```
+
+Sharing is three calls. The private parts (where exactly, the phone's position) go to the editors only; the public part is a street name and any point on that street, which the server keeps to about 100 metres.
+
+```swift
+let near = atlas.nearestStreets(to: phonePosition)              // offer these
+let draft = MapContributionDraft(areaId: townId, category: "decorated-street", title: "Candy Cane Lane",
+                                 locationNote: "Arbolado Drive, Walnut Creek", exactPosition: phonePosition,
+                                 street: near[0].name, streetPosition: near[0].position)
+let receipt = try (await maps.send(draft, policy: guide.policy)).get()
+let photo = try MapAttachmentPreparer.photo(pickedData)         // scaled, no camera details
+_ = await maps.attach(to: receipt.id, file: photo.data, filename: photo.filename, mimeType: photo.mimeType, policy: guide.policy)
+let result = await maps.finish(receipt.id)                      // .published, .pending or .review
+```
+
+Show `guide.policy.text` and `guide.policy.publicStreetText` before the first send: sending records that the person agreed to them. A guide that publishes without an editor answers `.published` (or `.pending` while the photos are checked; ask `finish` again); every other guide, and anything the server will not show as given (a house number in the street or the title), answers `.review`. `mine()` lists the person's contributions and `withdraw(_:)` takes one back. `MapMediaStore` and `MapMediaImage` load the guide's pictures (fetched once, scaled, kept on disk).
 
 ## Photo feed (Social + Photos)
 
