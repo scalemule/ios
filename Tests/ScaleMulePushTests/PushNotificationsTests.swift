@@ -148,6 +148,23 @@ import ScaleMuleTestHelpers
         XCTAssertEqual(system.badges.last, 3)
     }
 
+    func testColdStartTapWaitsForBothSavedAccountsAndTheAppsNavigationHandler() async {
+        let (app, _) = createTestClient()
+        let system = TestPushSystem(); system.status = .authorized
+        let push = PushNotifications(app: app, system: system,
+            defaults: UserDefaults(suiteName: "cold-push-\(UUID().uuidString)")!, managesMultipleAccounts:true)
+        MockURLProtocol.requestHandler = { _ in TestFixtures.envelopedResponse(json:"{\"count\":0}") }
+        await push.refresh()
+        let user = "019b0000-0000-7000-8000-000000000002"
+        push.receiveNotificationTap(["recipient_user_id":user,"conversation_id":"conversation"])
+        _ = await push.synchronizeSignedInAccounts([PushAccountSession(userId:user,sessionToken:"own-session")])
+        var opened:[String]=[]
+        push.onNotificationTap = { payload in opened.append(payload["conversation_id"] as! String) }
+        XCTAssertEqual(opened,["conversation"])
+        push.receiveNotificationTap(["recipient_user_id":"019b0000-0000-7000-8000-000000000009","conversation_id":"wrong-account"])
+        XCTAssertEqual(opened,["conversation"])
+    }
+
     func testAnotherAccountsNotificationCannotOpenTheCurrentAccount() {
         XCTAssertFalse(PushNotifications.matchesRecipient(["recipient_user_id": "other"], userId: "me"))
         XCTAssertFalse(PushNotifications.matchesRecipient(["recipient_user_id": 42], userId: "me"))
