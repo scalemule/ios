@@ -16,6 +16,7 @@ public enum PushPermission: String, Sendable {
     func register()
     func unregister()
     func removeDeliveredNotifications()
+    func removeDeliveredNotifications(userIds: Set<String>) async
     func setBadge(_ count: Int) async throws
 }
 
@@ -35,6 +36,18 @@ public enum PushPermission: String, Sendable {
     func register() { UIApplication.shared.registerForRemoteNotifications() }
     func unregister() { UIApplication.shared.unregisterForRemoteNotifications() }
     func removeDeliveredNotifications() { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+    func removeDeliveredNotifications(userIds: Set<String>) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let ids = delivered.compactMap { notification -> String? in
+            let payload = notification.request.content.userInfo
+            let nested = payload["data"] as? [AnyHashable: Any]
+            guard let recipient = (payload["recipient_user_id"] as? String) ?? (nested?["recipient_user_id"] as? String),
+                  userIds.contains(recipient.lowercased()) else { return nil }
+            return notification.request.identifier
+        }
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
     func setBadge(_ count: Int) async throws {
         try await UNUserNotificationCenter.current().setBadgeCount(max(0, count))
     }
@@ -60,7 +73,7 @@ public enum PushPermission: String, Sendable {
     /// The app owns navigation. Never open arbitrary payload URLs automatically.
     /// Called for a matching notification while the app is active, before presentation.
     public var onForegroundNotification: (([AnyHashable: Any]) -> Void)?
-    public var onNotificationTap: (([AnyHashable: Any]) -> Void)?
+    public var onNotificationTap: (([AnyHashable: Any]) -> Void)? { didSet { deliverPendingTap() } }
     public var foregroundPresentationOptions: UNNotificationPresentationOptions = [.banner, .list, .badge, .sound]
 
     private let app: ScaleMuleApp
@@ -69,6 +82,7 @@ public enum PushPermission: String, Sendable {
     private let defaults: UserDefaults
     private let preferenceKey: String
     private let registrationKey: String
+    private var explicitOptOutKey: String { preferenceKey + ".explicit-opt-out" }
     private let logger = SMLogger(category: "Push")
     private var currentUserId: String?
     private var binding: (id: String, userId: String, session: String)?
@@ -127,10 +141,7 @@ public enum PushPermission: String, Sendable {
                         self.currentUserId = user.id
                     }
                     await self.refresh()
-                    if let pending = self.pendingTap, self.isEnabled, self.acceptsRecipient(pending) {
-                        self.pendingTap = nil
-                        self.onNotificationTap?(pending)
-                    }
+                    self.deliverPendingTap()
                 case .unauthenticated:
                     if self.signedInAccounts != nil {
                         self.currentUserId = nil
@@ -150,6 +161,8 @@ public enum PushPermission: String, Sendable {
             let allowed = try await system.requestPermission()
             isEnabled = allowed
             defaults.set(allowed, forKey: preferenceKey)
+            // A denial belongs to iOS, not the separate in-app device switch.
+            defaults.set(false, forKey: explicitOptOutKey)
             await refresh()
             return allowed
         } catch {
@@ -165,9 +178,11 @@ public enum PushPermission: String, Sendable {
         permission = await system.permission()
         // An upgrade/key rotation can introduce this preference after iOS
         // already granted permission. Preserve an explicit local opt-out.
-        if defaults.object(forKey: preferenceKey) == nil, permission.allowsNotifications {
+        if permission.allowsNotifications,
+           defaults.object(forKey: preferenceKey) == nil || (defaults.object(forKey: explicitOptOutKey) != nil && !defaults.bool(forKey: explicitOptOutKey)) {
             isEnabled = true
             defaults.set(true, forKey: preferenceKey)
+            defaults.set(false, forKey: explicitOptOutKey)
         }
         guard isEnabled, permission.allowsNotifications, currentUserId != nil || signedInAccounts?.isEmpty == false else {
             system.unregister()
@@ -182,6 +197,7 @@ public enum PushPermission: String, Sendable {
     }
 
     public func setEnabled(_ enabled: Bool) async {
+        defaults.set(!enabled, forKey: explicitOptOutKey)
         if enabled {
             if await system.permission() == .notDetermined {
                 _ = await requestAuthorization()
@@ -192,6 +208,7 @@ public enum PushPermission: String, Sendable {
             await refresh()
         } else {
             isEnabled = false
+            pendingTap = nil
             defaults.set(false, forKey: preferenceKey)
             system.unregister()
             if signedInAccounts != nil { await queueAccountSynchronization() } else { await removeBinding() }
@@ -358,15 +375,16 @@ public enum PushPermission: String, Sendable {
             fail("Couldn’t update notification accounts. Please try again.")
             return false
         }
+        let removedUsers = Set((signedInAccounts ?? []).map { $0.userId.lowercased() })
+            .subtracting(accounts.map { $0.userId.lowercased() })
         accountRevision += 1
         hasSynchronizedAccounts = true
         signedInAccounts = accounts
+        if !removedUsers.isEmpty { await system.removeDeliveredNotifications(userIds: removedUsers) }
         accountUnreadCounts = accountUnreadCounts.filter { key, _ in accounts.contains { $0.userId.lowercased() == key } }
         await refresh()
-        if let pending = pendingTap {
-            pendingTap = nil
-            if acceptsRecipient(pending) { onNotificationTap?(pending) }
-        }
+        if let pending = pendingTap, !acceptsRecipient(pending) { pendingTap = nil }
+        deliverPendingTap()
         await refreshUnreadBadge()
         return lastError == nil
     }
@@ -454,6 +472,24 @@ public enum PushPermission: String, Sendable {
         if isEnabled { _ = await setBadgeCount(unreadCount) }
     }
 
+    private func deliverPendingTap() {
+        guard isEnabled, let payload = pendingTap, let handler = onNotificationTap, acceptsRecipient(payload) else { return }
+        pendingTap = nil
+        handler(payload)
+    }
+
+    /// Cold-start taps can precede both the Keychain account list and the
+    /// app's navigation callback. Retain them until both are available.
+    func receiveNotificationTap(_ payload: [AnyHashable: Any]) {
+        guard isEnabled else { return }
+        if acceptsRecipient(payload) {
+            pendingTap = payload
+            deliverPendingTap()
+        } else if (signedInAccounts != nil && !hasSynchronizedAccounts) || (signedInAccounts == nil && currentUserId == nil) {
+            pendingTap = payload
+        }
+    }
+
     func acceptsRecipient(_ payload: [AnyHashable: Any]) -> Bool {
         guard let accounts = signedInAccounts else {
             return currentUserId.map { Self.matchesRecipient(payload, userId: $0) } ?? false
@@ -488,10 +524,7 @@ public enum PushPermission: String, Sendable {
                 return
             }
             let payload = response.notification.request.content.userInfo
-            if isEnabled {
-                if acceptsRecipient(payload) { onNotificationTap?(payload) }
-                else if (signedInAccounts != nil && !hasSynchronizedAccounts) || (signedInAccounts == nil && currentUserId == nil) { pendingTap = payload }
-            }
+            receiveNotificationTap(payload)
             completionHandler()
         }
     }

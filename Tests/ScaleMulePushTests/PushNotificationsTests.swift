@@ -7,14 +7,17 @@ import ScaleMuleTestHelpers
 @MainActor private final class TestPushSystem: PushSystem {
     var status: PushPermission = .notDetermined
     var requestCalls = 0
+    var permissionResult = true
     var registrations = 0
     var unregistrations = 0
     var badges: [Int] = []
+    var clearedRecipients: Set<String> = []
     func permission() async -> PushPermission { status }
-    func requestPermission() async throws -> Bool { requestCalls += 1; status = .authorized; return true }
+    func requestPermission() async throws -> Bool { requestCalls += 1; status = permissionResult ? .authorized : .denied; return permissionResult }
     func register() { registrations += 1 }
     func unregister() { unregistrations += 1 }
     func removeDeliveredNotifications() {}
+    func removeDeliveredNotifications(userIds: Set<String>) async { clearedRecipients.formUnion(userIds) }
     func setBadge(_ count: Int) async throws { badges.append(count) }
 }
 
@@ -45,6 +48,25 @@ import ScaleMuleTestHelpers
         await push.refresh()
         XCTAssertFalse(push.isEnabled)
         XCTAssertEqual(system.requestCalls, 0)
+    }
+
+    func testAllowingNotificationsInSystemSettingsRecoversFromDenialButKeepsTheAppsOwnOffSwitch() async {
+        let system = TestPushSystem(); system.permissionResult = false
+        let push = makePush(system)
+        let allowed = await push.requestAuthorization()
+        XCTAssertFalse(allowed)
+        XCTAssertFalse(push.isEnabled)
+        system.status = .authorized
+        await push.refresh()
+        XCTAssertTrue(push.isEnabled)
+        XCTAssertEqual(system.requestCalls,1)
+        await push.setEnabled(false)
+        system.status = .denied
+        await push.refresh()
+        system.status = .authorized
+        await push.refresh()
+        XCTAssertFalse(push.isEnabled)
+        XCTAssertEqual(system.requestCalls,1)
     }
 
     func testExplicitPermissionRequestsThenRevokedPermissionDoesNotReprompt() async {
@@ -140,12 +162,32 @@ import ScaleMuleTestHelpers
         XCTAssertTrue(push.acceptsRecipient(["recipient_user_id":b.uppercased()]))
         XCTAssertFalse(push.acceptsRecipient(["recipient_user_id":"019b0000-0000-7000-8000-000000000009"]))
         XCTAssertEqual(push.unreadCount, 5)
+        let unregistrations = system.unregistrations
         _ = await push.synchronizeSignedInAccounts([accounts[1]])
+        XCTAssertEqual(system.unregistrations, unregistrations)
+        XCTAssertEqual(system.clearedRecipients,Set([a]))
         XCTAssertEqual(removed, [registrationA])
         XCTAssertFalse(push.acceptsRecipient(["recipient_user_id":a]))
         XCTAssertTrue(push.acceptsRecipient(["recipient_user_id":b]))
         XCTAssertEqual(push.unreadCount, 3)
         XCTAssertEqual(system.badges.last, 3)
+    }
+
+    func testColdStartTapWaitsForBothSavedAccountsAndTheAppsNavigationHandler() async {
+        let (app, _) = createTestClient()
+        let system = TestPushSystem(); system.status = .authorized
+        let push = PushNotifications(app: app, system: system,
+            defaults: UserDefaults(suiteName: "cold-push-\(UUID().uuidString)")!, managesMultipleAccounts:true)
+        MockURLProtocol.requestHandler = { _ in TestFixtures.envelopedResponse(json:"{\"count\":0}") }
+        await push.refresh()
+        let user = "019b0000-0000-7000-8000-000000000002"
+        push.receiveNotificationTap(["recipient_user_id":user,"conversation_id":"conversation"])
+        _ = await push.synchronizeSignedInAccounts([PushAccountSession(userId:user,sessionToken:"own-session")])
+        var opened:[String]=[]
+        push.onNotificationTap = { payload in opened.append(payload["conversation_id"] as! String) }
+        XCTAssertEqual(opened,["conversation"])
+        push.receiveNotificationTap(["recipient_user_id":"019b0000-0000-7000-8000-000000000009","conversation_id":"wrong-account"])
+        XCTAssertEqual(opened,["conversation"])
     }
 
     func testAnotherAccountsNotificationCannotOpenTheCurrentAccount() {
