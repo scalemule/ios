@@ -17,7 +17,7 @@ import UIKit
 /// around it stand still during the pinch.
 ///
 /// The view takes the size it is offered, as `Color` does, so give it a frame
-/// or an aspect ratio. Inside a `NavigationLink` or `Button` add
+/// or an aspect ratio; the content is centred in it and cut at its edges. Inside a `NavigationLink` or `Button` add
 /// `.allowsHitTesting(false)`: a tap then goes to the link and a pinch still
 /// enlarges. The content can read `@Environment(\.feedPostIsZoomed)` to hide
 /// what lies over the picture while it is enlarged.
@@ -55,9 +55,12 @@ struct EnlargeHosted<Content: View>: View {
     let enlarged: Bool
 
     var body: some View {
+        // The content gets exactly the view's place: a picture that fills it
+        // is cut at its edges, as it would be in an overlay.
         // The screen's whole environment first, then what this view adds to it.
-        content
-            .environment(\.feedPostIsZoomed, enlarged)
+        Color.clear
+            .overlay { content.environment(\.feedPostIsZoomed, enlarged) }
+            .clipped()
             .environment(\.self, environment)
             .ignoresSafeArea()
     }
