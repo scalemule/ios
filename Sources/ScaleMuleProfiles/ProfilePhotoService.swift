@@ -165,6 +165,8 @@ public final class ProfilePhotoService: @unchecked Sendable {
             quality: 85
         )
         guard case .success(let url) = link else {
+            // The profile keeps its old photo: do not leave the new one behind.
+            _ = await photos.delete(id: photo.id)
             return .failure(link.error ?? ApiError(code: .internalError, message: "No link for the photo"))
         }
         let updated = await auth.updateProfile(avatarUrl: url.absoluteString)

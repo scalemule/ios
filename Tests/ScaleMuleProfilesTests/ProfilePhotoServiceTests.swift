@@ -227,6 +227,7 @@ final class ProfilePhotoServiceTests: XCTestCase {
 
     func testSizeNeverReadyFailsWithAFriendlyMessageAndKeepsTheProfile() async {
         let (service, _) = await makeService()
+        var deleted = false
         MockURLProtocol.requestHandler = { request in
             let url = request.url!
             if let ack = Self.telemetry(url) { return ack }
@@ -243,6 +244,11 @@ final class ProfilePhotoServiceTests: XCTestCase {
                 return TestFixtures.mockResponse(statusCode: 200, json: "{\"success\":true,\"data\":{\"photo_id\":\"\(Self.newPhotoId)\",\"ready\":true,\"url\":\"http://cdn.test/x.jpg\"}}")
             case "/v1/photos/public/\(Self.newPhotoId)/transform":
                 return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+            case "/v1/photos/\(Self.newPhotoId)":
+                // A picture that got no link is not left behind.
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                deleted = true
+                return (HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)!, Data())
             default:
                 XCTFail("Unexpected \(request.httpMethod!) \(url.path)")
                 return TestFixtures.mockResponse(statusCode: 404, json: #"{"success":false}"#)
@@ -251,6 +257,7 @@ final class ProfilePhotoServiceTests: XCTestCase {
         let error = assertApiFailure(await service.setProfilePhoto(Self.sampleJPEG()))
         XCTAssertEqual(error?.rawCode, PhotosService.renditionPendingCode)
         XCTAssertEqual(error?.userFacingMessage, "Your photo is still being prepared. Try again in a moment.")
+        XCTAssertTrue(deleted)
     }
 
     func testProfileUpdateFailureDeletesTheNewPhoto() async {
