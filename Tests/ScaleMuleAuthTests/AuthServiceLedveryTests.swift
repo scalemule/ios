@@ -96,6 +96,36 @@ final class AuthServiceLedveryTests: XCTestCase {
         XCTAssertEqual(state, .authenticated(user))
     }
 
+    /// A provider's account chooser can leave a fragment on the address the
+    /// browser hands back. It carries nothing and must not refuse the sign-in.
+    func testSheetCompletionIgnoresAFragmentLeftByAnEarlierPage() async {
+        let (app, _) = createTestClient()
+        let auth = AuthService(app: app)
+        MockURLProtocol.requestHandler = { request in
+            let query = self.queryItems(request)
+            XCTAssertEqual(query["code"], "code-123")
+            XCTAssertEqual(query["state"], "st.sig")
+            return TestFixtures.envelopedResponse(json: """
+            {"session_token": "sess_ledvery", "user": \(TestFixtures.userJSON),
+             "expires_at": "2026-12-21T00:00:00Z", "is_new_user": false, "is_new_link": false}
+            """)
+        }
+        let target = URL(string: callback)!
+        let started = LedveryAuthorization(url: target, state: "st.sig")
+        let url = URL(string: "\(callback)?code=code-123&state=st.sig#chooser")!
+        let result = await auth.completeLedverySignIn(callbackURL: url, expectedCallback: target, authorization: started)
+        guard case .signedIn? = assertApiSuccess(result) else { return XCTFail("expected signedIn") }
+
+        // A fragment never stands in for the query: state in it is not state.
+        MockURLProtocol.requestHandler = { _ in
+            XCTFail("a callback without its state in the query must never reach the exchange")
+            return TestFixtures.envelopedResponse(json: "{}")
+        }
+        let hidden = URL(string: "\(callback)?code=code-123#state=st.sig")!
+        let refused = await auth.completeLedverySignIn(callbackURL: hidden, expectedCallback: target, authorization: started)
+        XCTAssertEqual(assertApiFailure(refused)?.code, .validationError)
+    }
+
     func testCompleteMapsLinkRequired() async {
         let (app, _) = createTestClient()
         let auth = AuthService(app: app)
