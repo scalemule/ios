@@ -5,7 +5,7 @@ import ScaleMuleTestHelpers
 
 @MainActor
 final class LeaderboardServiceTests: XCTestCase {
-    private let base = "/v1/leaderboard/v1/leaderboards"
+    private let base = "/v1/leaderboard"
     private let board = "019b0000-0000-7000-8000-00000000b001"
     private let me = "019b0000-0000-7000-8000-0000000000aa"
     private let them = "019b0000-0000-7000-8000-0000000000bb"
@@ -564,6 +564,20 @@ final class LeaderboardServiceTests: XCTestCase {
         let bare = assertApiFailure(await boards.savePlayer(displayName: "Ada", team: "Early Birds"), code: .conflict)
         XCTAssertEqual(bare.map(LeaderboardError.init), .teamChangeTooSoon(daysLeft: nil, message: message))
         XCTAssertEqual(bare.map(LeaderboardError.init)?.localizedDescription, message)
+    }
+
+    /// What the service answers today: the days only in a fixed sentence (409 TEAM_CHANGE_TOO_SOON).
+    func testTheServersOwnTeamRefusalGivesTheDaysLeft() async {
+        let boards = await service(signedIn: true)
+        let message = "You can change team once every 7 days. Days left to wait: 3."
+        answer = refusal(409, "TEAM_CHANGE_TOO_SOON", message)
+        let error = assertApiFailure(await boards.savePlayer(displayName: "Ada", team: "Early Birds"))
+        XCTAssertEqual(error.map(LeaderboardError.init), .teamChangeTooSoon(daysLeft: 3, message: message))
+
+        // The sentence is read only for that code.
+        answer = refusal(409, "CONFLICT", "Days left to wait: 3.")
+        let other = assertApiFailure(await boards.savePlayer(displayName: "Ada", team: "Early Birds"))
+        XCTAssertEqual(other.map(LeaderboardError.init), .teamChangeTooSoon(daysLeft: nil, message: "Days left to wait: 3."))
     }
 
     func testNameAndTeamRefusalsNameTheField() async {

@@ -6,6 +6,8 @@ import ScaleMuleCore
 public enum LeaderboardErrorCode {
     /// A call that is the signed-in player's own was made with no one signed in.
     public static let notSignedIn = "LEADERBOARD_NOT_SIGNED_IN"
+    /// The server's code for a team change made less than 7 days after the last.
+    public static let teamChangeTooSoon = "TEAM_CHANGE_TOO_SOON"
 }
 
 /// The value a refusal is about, so a screen can show the message next to it.
@@ -71,7 +73,8 @@ public enum LeaderboardError: Error, Sendable, Equatable {
         if error.rawCode == LeaderboardErrorCode.notSignedIn || status == 401
             || error.code == .unauthorized || error.code == .sessionExpired {
             self = .notSignedIn
-        } else if status == 409 || error.code == .conflict || Self.daysLeft(error) != nil {
+        } else if error.rawCode == LeaderboardErrorCode.teamChangeTooSoon || status == 409
+            || error.code == .conflict || Self.daysLeft(error) != nil {
             self = .teamChangeTooSoon(daysLeft: Self.daysLeft(error), message: message)
         } else if status == 400 || status == 422 || error.code == .validationError || error.code == .invalidFormat {
             self = .invalid(field: error.field.map(LeaderboardField.init(serverName:)), message: message)
@@ -84,14 +87,20 @@ public enum LeaderboardError: Error, Sendable, Equatable {
         }
     }
 
-    /// `retry_after_days` from the refusal, however the server wrote the number.
+    /// The days left to wait. The server says it in its message, in the fixed
+    /// form "Days left to wait: N."; a `retry_after_days` value is read too,
+    /// however the number is written.
     private static func daysLeft(_ error: ApiError) -> Int? {
         switch error.details?["retry_after_days"]?.value {
         case let days as Int: return max(days, 0)
         case let days as Double: return max(Int(days.rounded(.up)), 0)
         case let days as String: return Int(days).map { max($0, 0) }
-        default: return nil
+        default: break
         }
+        guard error.rawCode == LeaderboardErrorCode.teamChangeTooSoon,
+              let marker = error.message.range(of: "Days left to wait: ") else { return nil }
+        let digits = error.message[marker.upperBound...].prefix { $0.isASCII && $0.isNumber }
+        return Int(digits)
     }
 }
 

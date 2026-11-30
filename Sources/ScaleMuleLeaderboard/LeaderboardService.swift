@@ -19,10 +19,8 @@ import ScaleMuleCore
 public final class LeaderboardService: ServiceModule, @unchecked Sendable {
     public let client: HTTPClient
 
-    /// Where the service's routes are reached on the gateway: the gateway
-    /// forwards `/v1/leaderboard` to the service, whose own routes begin
-    /// `/v1/leaderboards`.
-    public static let defaultBasePath = "/v1/leaderboard/v1/leaderboards"
+    /// Where the service's routes are reached on the gateway.
+    public static let defaultBasePath = "/v1/leaderboard"
 
     /// How long a player's name may be, in characters, once trimmed.
     public static let displayNameLength = 2...24
