@@ -565,6 +565,15 @@ FeedPager(items: posts, activeID: $activeId, lookahead: 4, loadMoreDistance: 8,
   over the picture while `@Environment(\.feedPostIsZoomed)` is true
   (`RemoteVideoView` and wide photos do this for their own buttons).
   `onZoom` reports each enlarging pinch for usage analytics.
+- Outside a pager, wrap a picture or a video in `PinchToEnlarge(maximum: 4) { … }`
+  (or `.pinchToEnlarge()`): a card in a list, a page of a gallery, a sheet.
+  While it is pinched the view is lifted above everything on screen, follows
+  the fingers and springs back to its place; it is the same view throughout
+  (no reload, a video keeps playing) and the lists and pagers around it
+  stand still. It takes the size it is offered, so give it a frame or an
+  aspect ratio. Inside a `NavigationLink` add `.allowsHitTesting(false)`: a
+  tap opens the link, a pinch still enlarges. `feedPostIsZoomed` is true in
+  its content while enlarged.
 - `VideoPreloader` prepares up to four muted, paused players, requests a
   one-second forward buffer and runs AVFoundation preroll once ready. It
   also caches decoded posters. `bufferedIds` contains completed prerolls;
