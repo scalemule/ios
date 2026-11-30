@@ -124,10 +124,16 @@ extension AuthService {
         guard let state = authorization.state, !state.isEmpty,
               var received = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
               var expected = URLComponents(url: expectedCallback, resolvingAgainstBaseURL: false),
-              expected.scheme != nil, expected.fragment == nil, received.fragment == nil,
+              expected.scheme != nil, expected.fragment == nil,
               expected.user == nil, expected.password == nil else {
             return .failure(ApiError(code: .validationError, message: "Please start sign-in again."))
         }
+        // A browser keeps a "#..." fragment across redirects, so a page
+        // earlier in the sign-in (a provider's account chooser) can leave one
+        // on the address handed back. Nothing here is read from it: the
+        // answer is in the query. It is dropped, never a reason to refuse.
+        received.fragment = nil
+        let answered = received.url ?? callbackURL
         let items = received.queryItems ?? []
         let registeredItems = expected.queryItems ?? []
         let registeredNames = Set(registeredItems.map(\.name))
@@ -139,7 +145,7 @@ extension AuthService {
               items.filter({ registeredNames.contains($0.name) }) == registeredItems else {
             return .failure(ApiError(code: .validationError, message: "Please start sign-in again."))
         }
-        return await completeLedverySignIn(callbackURL: callbackURL)
+        return await completeLedverySignIn(callbackURL: answered)
     }
 
     /// Exchange an already validated callback. Callers who own the browser flow must

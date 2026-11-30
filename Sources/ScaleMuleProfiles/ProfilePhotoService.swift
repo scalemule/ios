@@ -76,6 +76,69 @@ public final class ProfilePhotoService: @unchecked Sendable {
         return result
     }
 
+    // MARK: - Other public pictures
+
+    /// Upload a public picture that is not the person's own profile photo,
+    /// such as a business's or a workspace's logo, and return its stable
+    /// link (a `side` px square on the public CDN). The app stores the link
+    /// where the picture belongs.
+    ///
+    /// The picture gets the same treatment as a profile photo: upright, at
+    /// most 1024 px, no metadata, checked for unsafe content before any link
+    /// exists.
+    public func uploadPublicPicture(
+        _ data: Data,
+        side: Int = 512,
+        onProgress: (@Sendable (UploadProgress) -> Void)? = nil
+    ) async -> ApiResponse<URL> {
+        let prepared = await Task.detached(priority: .userInitiated) {
+            ProfilePhotoImage.prepare(data)
+        }.value
+        return await uploadPreparedPicture(prepared, side: side, onProgress: onProgress)
+    }
+
+    #if canImport(UIKit)
+    /// See `uploadPublicPicture(_ data:)`.
+    public func uploadPublicPicture(
+        _ image: UIImage,
+        side: Int = 512,
+        onProgress: (@Sendable (UploadProgress) -> Void)? = nil
+    ) async -> ApiResponse<URL> {
+        let prepared: Data? = await Task.detached(priority: .userInitiated) {
+            guard let data = image.jpegData(compressionQuality: 0.95) else { return nil }
+            return ProfilePhotoImage.prepare(data)
+        }.value
+        return await uploadPreparedPicture(prepared, side: side, onProgress: onProgress)
+    }
+    #endif
+
+    /// Delete a picture `uploadPublicPicture` made, by its link, once nothing
+    /// points at it any more. Links this service did not make are left alone.
+    public func deletePublicPicture(at url: URL?) async {
+        await deletePhoto(behind: url)
+    }
+
+    private func uploadPreparedPicture(_ prepared: Data?, side: Int, onProgress: (@Sendable (UploadProgress) -> Void)?) async -> ApiResponse<URL> {
+        guard let prepared else {
+            return .failure(ApiError(
+                code: .validationError,
+                message: "This picture could not be read. Choose another one.",
+                statusCode: 400,
+                rawCode: "unreadable_image"
+            ))
+        }
+        let uploaded = await photos.uploadPublic(prepared, filename: "picture.jpg", mimeType: "image/jpeg", onProgress: onProgress)
+        guard case .success(let photo) = uploaded else {
+            return .failure(uploaded.error ?? ApiError(code: .internalError, message: "Upload failed"))
+        }
+        let link = await photos.publicImageURL(photoId: photo.id, width: side, height: side, fit: .cover, format: .jpeg, quality: 85)
+        if case .failure = link {
+            // No link to store: do not leave the picture behind.
+            _ = await photos.delete(id: photo.id)
+        }
+        return link
+    }
+
     // MARK: - Steps
 
     private func setPrepared(_ prepared: Data?, onProgress: (@Sendable (UploadProgress) -> Void)?) async -> ApiResponse<AuthUser> {
