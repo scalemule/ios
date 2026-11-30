@@ -35,6 +35,18 @@ import ScaleMuleTestHelpers
         XCTAssertFalse(push.isRegistered)
     }
 
+    func testExistingSystemPermissionIsAdoptedButAnExplicitLocalOptOutIsPreserved() async {
+        let system = TestPushSystem(); system.status = .authorized
+        let push = makePush(system)
+        await push.refresh()
+        XCTAssertTrue(push.isEnabled)
+        XCTAssertEqual(system.requestCalls, 0)
+        await push.setEnabled(false)
+        await push.refresh()
+        XCTAssertFalse(push.isEnabled)
+        XCTAssertEqual(system.requestCalls, 0)
+    }
+
     func testExplicitPermissionRequestsThenRevokedPermissionDoesNotReprompt() async {
         let system = TestPushSystem()
         let push = makePush(system)
@@ -83,6 +95,57 @@ import ScaleMuleTestHelpers
         XCTAssertEqual(system.badges, [8, 0, 0])
         XCTAssertEqual(system.requestCalls, 0)
         XCTAssertEqual(system.registrations, 0)
+    }
+
+    func testManagedBindingsKeepBothAccountsThenRemoveOnlyTheSignedOutAccount() async {
+        let (app, _) = createTestClient()
+        let system = TestPushSystem()
+        let push = PushNotifications(app: app, system: system,
+            defaults: UserDefaults(suiteName: "managed-push-\(UUID().uuidString)")!, managesMultipleAccounts: true)
+        let a = "019b0000-0000-7000-8000-000000000002"
+        let b = "019b0000-0000-7000-8000-000000000003"
+        let registrationA = "019b0000-0000-7000-8000-000000000004"
+        let registrationB = "019b0000-0000-7000-8000-000000000005"
+        var registered: [String] = []
+        var removed: [String] = []
+        MockURLProtocol.requestHandler = { request in
+            let session = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            let isA = session == "Bearer session-a"
+            if request.httpMethod == "POST" {
+                let body = self.bodyJSON(request)!
+                XCTAssertEqual(Set(body["device_account_user_ids"] as? [String] ?? []), Set(removed.isEmpty ? [a, b] : [b]))
+                XCTAssertNil(body["user_id"])
+                registered.append(isA ? a : b)
+                return TestFixtures.envelopedResponse(json: """
+                {"id":"\(isA ? registrationA : registrationB)","user_id":"\(isA ? a : b)","platform":"ios","is_active":true,"notifications_enabled":true}
+                """)
+            }
+            if request.httpMethod == "DELETE" {
+                removed.append(request.url!.lastPathComponent)
+                XCTAssertEqual(session, "Bearer session-a")
+                return TestFixtures.mockResponse(statusCode: 204, json: "")
+            }
+            if request.httpMethod == "PUT" { return TestFixtures.mockResponse(statusCode: 204, json: "") }
+            return TestFixtures.envelopedResponse(json: isA ? "{\"count\":2}" : "{\"count\":3}")
+        }
+        _ = await push.requestAuthorization()
+        let accounts = [PushAccountSession(userId: a, sessionToken: "session-a"), PushAccountSession(userId: b, sessionToken: "session-b")]
+        _ = await push.synchronizeSignedInAccounts(accounts)
+        push.didRegister(deviceToken: Data([0,1,255]))
+        await Task.yield()
+        _ = await push.synchronizeSignedInAccounts(accounts)
+        XCTAssertEqual(Set(registered), Set([a,b]))
+        XCTAssertTrue(removed.isEmpty)
+        XCTAssertTrue(push.acceptsRecipient(["recipient_user_id":a]))
+        XCTAssertTrue(push.acceptsRecipient(["recipient_user_id":b.uppercased()]))
+        XCTAssertFalse(push.acceptsRecipient(["recipient_user_id":"019b0000-0000-7000-8000-000000000009"]))
+        XCTAssertEqual(push.unreadCount, 5)
+        _ = await push.synchronizeSignedInAccounts([accounts[1]])
+        XCTAssertEqual(removed, [registrationA])
+        XCTAssertFalse(push.acceptsRecipient(["recipient_user_id":a]))
+        XCTAssertTrue(push.acceptsRecipient(["recipient_user_id":b]))
+        XCTAssertEqual(push.unreadCount, 3)
+        XCTAssertEqual(system.badges.last, 3)
     }
 
     func testAnotherAccountsNotificationCannotOpenTheCurrentAccount() {

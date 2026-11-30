@@ -44,6 +44,49 @@ final class PushServiceTests: XCTestCase {
         XCTAssertEqual(result?.notificationsEnabled, true)
     }
 
+    func testMultipleAccountsEachProveTheirOwnSessionAndRetainOnlyExplicitList() async {
+        let app = await signedIn()
+        let other = "019b0000-0000-7000-8000-000000000003"
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer second-account-session")
+            let body = self.bodyJSON(request)!
+            XCTAssertEqual(body["device_account_user_ids"] as? [String], [self.user, other])
+            XCTAssertEqual(body["account_label"] as? String, "другой@example.com")
+            XCTAssertNil(body["user_id"])
+            return TestFixtures.envelopedResponse(json: """
+            {"id":"\(self.id)","user_id":"\(other)","platform":"ios","is_active":true,"notifications_enabled":true}
+            """)
+        }
+        let result = await PushService(app: app).register(deviceToken: Data([1]), userId: other,
+            session: "second-account-session", deviceAccountUserIds: [user, other], accountLabel: "другой@example.com")
+        XCTAssertTrue(result.isSuccess)
+        let active = await app.sessionManager.sessionToken
+        XCTAssertEqual(active, "session-for-current-user")
+    }
+
+    func testManagedAccountListCannotOmitCallerOrContainInvalidIdentifiers() async {
+        let app = await signedIn()
+        MockURLProtocol.requestHandler = { _ in XCTFail("Invalid account list must not be transmitted"); throw URLError(.badURL) }
+        for listed in [[], ["not-an-account"], Array(repeating: user, count: 21)] {
+            let result = await PushService(app: app).register(deviceToken: Data([1]), userId: user,
+                session: "own-session", deviceAccountUserIds: listed)
+            XCTAssertFalse(result.isSuccess)
+        }
+    }
+
+    func testBackgroundUnreadCountUsesItsOwnSessionWithoutReplacingActiveCredentials() async {
+        let app = await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/communication/notifications/unread-count")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer background-account-session")
+            return TestFixtures.envelopedResponse(json: "{\"count\":7}")
+        }
+        let result = await NotificationInboxService(app: app).unreadCount(session: "background-account-session")
+        XCTAssertEqual(result.data, 7)
+        let active = await app.sessionManager.sessionToken
+        XCTAssertEqual(active, "session-for-current-user")
+    }
+
     func testNoAnonymousRegistrationOrEmptyTokenRequest() async {
         let (app, _) = createTestClient()
         MockURLProtocol.requestHandler = { _ in XCTFail("Must not send an anonymous push registration"); throw URLError(.badURL) }

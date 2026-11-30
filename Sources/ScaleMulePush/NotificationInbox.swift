@@ -50,10 +50,15 @@ public final class NotificationInboxService: ServiceModule, NotificationInboxSer
             query: query, credential: .sessionToken))
     }
 
-    public func unreadCount() async -> ApiResponse<Int> {
+    public func unreadCount() async -> ApiResponse<Int> { await unreadCount(session: nil) }
+
+    /// A background account is authorized with its own session, without changing
+    /// the account currently on screen or putting credentials in the request body.
+    public func unreadCount(session: String?) async -> ApiResponse<Int> {
         struct Count: Decodable, Sendable { let count: Int }
         let result: ApiResponse<Count> = await client.request(RequestOptions(method: .get,
-            path: "/v1/communication/notifications/unread-count", credential: .sessionToken))
+            path: "/v1/communication/notifications/unread-count", credential: session == nil ? .sessionToken : .none,
+            headers: session.map { ["Authorization": "Bearer \($0)"] } ?? [:]))
         switch result {
         case .success(let value): return .success(max(0, value.count))
         case .failure(let error): return .failure(error)
