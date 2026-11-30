@@ -76,15 +76,25 @@ public enum PushPermission: String, Sendable {
     private var operation: Task<Void, Never>?
     private var installed = false
     private var pendingTap: [AnyHashable: Any]?
+    private var signedInAccounts: [PushAccountSession]?
+    private var accountBindings: [String: (id: String, session: String)] = [:]
+    private var deviceToken: Data?
+    private var hasSynchronizedAccounts = false
+    private var accountRevision = 0
+    private var badgeRequest = 0
+    @Published public private(set) var accountUnreadCounts: [String: Int] = [:]
+    public var unreadCount: Int { accountUnreadCounts.values.reduce(0, +) }
 
-    public convenience init(app: ScaleMuleApp, defaultQuietHours: PushQuietHours? = nil) {
-        self.init(app: app, system: ApplePushSystem(), defaults: .standard, defaultQuietHours: defaultQuietHours)
+
+    public convenience init(app: ScaleMuleApp, defaultQuietHours: PushQuietHours? = nil, managesMultipleAccounts: Bool = false) {
+        self.init(app: app, system: ApplePushSystem(), defaults: .standard, defaultQuietHours: defaultQuietHours, managesMultipleAccounts: managesMultipleAccounts)
         // A cold-start response can arrive before SwiftUI onAppear.
         UNUserNotificationCenter.current().delegate = self
     }
 
-    init(app: ScaleMuleApp, system: PushSystem, defaults: UserDefaults, defaultQuietHours: PushQuietHours? = nil) {
+    init(app: ScaleMuleApp, system: PushSystem, defaults: UserDefaults, defaultQuietHours: PushQuietHours? = nil, managesMultipleAccounts: Bool = false) {
         self.defaultQuietHours = defaultQuietHours
+        signedInAccounts = managesMultipleAccounts ? [] : nil
         self.app = app
         self.service = PushService(app: app)
         self.system = system
@@ -113,18 +123,20 @@ public enum PushPermission: String, Sendable {
                 switch state {
                 case .authenticated(let user):
                     if self.currentUserId != user.id {
-                        if self.currentUserId != nil { await self.deactivateBeforeSignOut() }
+                        if self.currentUserId != nil, self.signedInAccounts == nil { await self.deactivateBeforeSignOut() }
                         self.currentUserId = user.id
                     }
                     await self.refresh()
-                    if let pending = self.pendingTap {
+                    if let pending = self.pendingTap, self.isEnabled, self.acceptsRecipient(pending) {
                         self.pendingTap = nil
-                        if self.isEnabled, Self.matchesRecipient(pending, userId: user.id) {
-                            self.onNotificationTap?(pending)
-                        }
+                        self.onNotificationTap?(pending)
                     }
                 case .unauthenticated:
-                    await self.deactivateBeforeSignOut()
+                    if self.signedInAccounts != nil {
+                        self.currentUserId = nil
+                        self.quietHours = nil
+                        await self.refresh()
+                    } else { await self.deactivateBeforeSignOut() }
                 default: break
                 }
             }
@@ -151,14 +163,21 @@ public enum PushPermission: String, Sendable {
     public func refresh() async {
         deviceTimeZoneIdentifier = TimeZone.autoupdatingCurrent.identifier
         permission = await system.permission()
-        guard isEnabled, permission.allowsNotifications, currentUserId != nil else {
+        // An upgrade/key rotation can introduce this preference after iOS
+        // already granted permission. Preserve an explicit local opt-out.
+        if defaults.object(forKey: preferenceKey) == nil, permission.allowsNotifications {
+            isEnabled = true
+            defaults.set(true, forKey: preferenceKey)
+        }
+        guard isEnabled, permission.allowsNotifications, currentUserId != nil || signedInAccounts?.isEmpty == false else {
             system.unregister()
-            await removeBinding()
+            if signedInAccounts != nil { await queueAccountSynchronization() } else { await removeBinding() }
             await refreshQuietHours()
             return
         }
         lastError = nil
         system.register()
+        if signedInAccounts != nil { await queueAccountSynchronization() }
         await refreshQuietHours()
     }
 
@@ -175,13 +194,18 @@ public enum PushPermission: String, Sendable {
             isEnabled = false
             defaults.set(false, forKey: preferenceKey)
             system.unregister()
-            await removeBinding()
+            if signedInAccounts != nil { await queueAccountSynchronization() } else { await removeBinding() }
             await clearBadge()
         }
     }
 
     /// Forward UIApplicationDelegate's didRegister callback here. No token is logged.
     public func didRegister(deviceToken: Data) {
+        if signedInAccounts != nil {
+            self.deviceToken = deviceToken
+            Task { await queueAccountSynchronization() }
+            return
+        }
         guard isEnabled, permission.allowsNotifications, let userId = currentUserId else { return }
         let previous = operation
         operation = Task { [weak self] in
@@ -260,6 +284,12 @@ public enum PushPermission: String, Sendable {
     /// Call BEFORE clearing/revoking the user's session. The OS is unregistered
     /// immediately; server cleanup uses the session that created the binding.
     public func deactivateBeforeSignOut() async {
+        if signedInAccounts != nil {
+            _ = await synchronizeSignedInAccounts([])
+            system.removeDeliveredNotifications()
+            await clearBadge()
+            return
+        }
         quietHoursGeneration = UUID(); quietHoursRequest += 1
         quietHours = nil; quietHoursError = nil
         isLoadingQuietHours = false; isSavingQuietHours = false
@@ -319,6 +349,122 @@ public enum PushPermission: String, Sendable {
 
     private func fail(_ message: String) { lastError = message; logger.error(message) }
 
+    /// The app's Keychain account list is the authority. Switching UI accounts
+    /// does not remove a binding; explicitly removing an account does.
+    @discardableResult public func synchronizeSignedInAccounts(_ accounts: [PushAccountSession]) async -> Bool {
+        guard signedInAccounts != nil, accounts.count <= 20,
+              Set(accounts.map { $0.userId.lowercased() }).count == accounts.count,
+              accounts.allSatisfy({ UUID(uuidString: $0.userId) != nil && !$0.sessionToken.isEmpty }) else {
+            fail("Couldn’t update notification accounts. Please try again.")
+            return false
+        }
+        accountRevision += 1
+        hasSynchronizedAccounts = true
+        signedInAccounts = accounts
+        accountUnreadCounts = accountUnreadCounts.filter { key, _ in accounts.contains { $0.userId.lowercased() == key } }
+        await refresh()
+        if let pending = pendingTap {
+            pendingTap = nil
+            if acceptsRecipient(pending) { onNotificationTap?(pending) }
+        }
+        await refreshUnreadBadge()
+        return lastError == nil
+    }
+
+    private func queueAccountSynchronization() async {
+        let previous = operation
+        let task = Task { [weak self] in
+            await previous?.value
+            await self?.synchronizeAccountBindings()
+        }
+        operation = task
+        await task.value
+    }
+
+    private func synchronizeAccountBindings() async {
+        guard let accounts = signedInAccounts else { return }
+        let allowed = isEnabled && permission.allowsNotifications
+        let wanted = allowed ? accounts : []
+        let saved = defaults.dictionary(forKey: registrationKey + ".accounts") as? [String: String] ?? [:]
+        for account in accounts {
+            let id = account.userId.lowercased()
+            if accountBindings[id] == nil, let registration = saved[id] {
+                accountBindings[id] = (registration, account.sessionToken)
+            }
+        }
+        isWorking = true
+        defer { isWorking = false }
+        for (user, old) in accountBindings where !wanted.contains(where: { $0.userId.lowercased() == user }) {
+            let removed = await service.unregister(id: old.id, session: old.session)
+            if removed.isSuccess { accountBindings.removeValue(forKey: user) }
+            else { fail("A notification account couldn’t be disconnected. Please try again when online.") }
+        }
+        guard allowed, let token = deviceToken, !token.isEmpty else {
+            isRegistered = false
+            defaults.set(accountBindings.mapValues { $0.id }, forKey: registrationKey + ".accounts")
+            return
+        }
+        let revision = accountRevision
+        let users = accounts.map { $0.userId.lowercased() }
+        var allRegistered = !accounts.isEmpty
+        for account in accounts {
+            guard revision == accountRevision, isEnabled else { return }
+            let result = await service.register(deviceToken: token, userId: account.userId,
+                session: account.sessionToken,
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                osVersion: UIDevice.current.systemVersion, defaultQuietHours: defaultQuietHours,
+                deviceAccountUserIds: users, accountLabel: account.label)
+            guard case .success(let registration) = result else {
+                allRegistered = false
+                fail("Some signed-in accounts couldn’t connect for notifications. Please try again.")
+                continue
+            }
+            guard signedInAccounts?.contains(where: { $0 == account }) == true, isEnabled else {
+                _ = await service.unregister(id: registration.id, session: account.sessionToken)
+                allRegistered = false
+                continue
+            }
+            let enabled = await service.setEnabled(true, id: registration.id, session: account.sessionToken)
+            if let old = accountBindings[account.userId.lowercased()], old.id != registration.id {
+                let retired = await service.unregister(id: old.id, session: old.session)
+                if !retired.isSuccess { logger.error("Previous push token could not be retired after rotation") }
+            }
+            accountBindings[account.userId.lowercased()] = (registration.id, account.sessionToken)
+            allRegistered = allRegistered && enabled.isSuccess
+            if !enabled.isSuccess { fail("Some notification accounts couldn’t be enabled. Please try again.") }
+        }
+        defaults.set(accountBindings.mapValues { $0.id }, forKey: registrationKey + ".accounts")
+        if revision == accountRevision { isRegistered = allRegistered }
+    }
+
+    /// Counts are read from the server for every saved account. A failed read
+    /// preserves its last confirmed count rather than clearing missed activity.
+    public func refreshUnreadBadge() async {
+        guard let accounts = signedInAccounts else { return }
+        badgeRequest += 1
+        let request = badgeRequest, revision = accountRevision
+        let inbox = NotificationInboxService(client: app.client)
+        var counts = accountUnreadCounts
+        for account in accounts {
+            let result = await inbox.unreadCount(session: account.sessionToken)
+            guard revision == accountRevision, request == badgeRequest else { return }
+            if case .success(let count) = result { counts[account.userId.lowercased()] = count }
+        }
+        accountUnreadCounts = counts
+        if isEnabled { _ = await setBadgeCount(unreadCount) }
+    }
+
+    func acceptsRecipient(_ payload: [AnyHashable: Any]) -> Bool {
+        guard let accounts = signedInAccounts else {
+            return currentUserId.map { Self.matchesRecipient(payload, userId: $0) } ?? false
+        }
+        let nested = payload["data"] as? [AnyHashable: Any]
+        guard let recipient = (payload["recipient_user_id"] as? String) ?? (nested?["recipient_user_id"] as? String) else {
+            return currentUserId != nil
+        }
+        return accounts.contains { $0.userId.caseInsensitiveCompare(recipient) == .orderedSame }
+    }
+
     static func matchesRecipient(_ payload: [AnyHashable: Any], userId: String) -> Bool {
         guard let recipient = payload["recipient_user_id"] else { return true }
         return recipient as? String == userId
@@ -328,7 +474,7 @@ public enum PushPermission: String, Sendable {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         Task { @MainActor in
-            let matches = currentUserId.map { Self.matchesRecipient(notification.request.content.userInfo, userId: $0) } ?? false
+            let matches = acceptsRecipient(notification.request.content.userInfo)
             if isEnabled && matches { onForegroundNotification?(notification.request.content.userInfo) }
             completionHandler(isEnabled && matches ? foregroundPresentationOptions : [])
         }
@@ -343,9 +489,8 @@ public enum PushPermission: String, Sendable {
             }
             let payload = response.notification.request.content.userInfo
             if isEnabled {
-                if let currentUserId {
-                    if Self.matchesRecipient(payload, userId: currentUserId) { onNotificationTap?(payload) }
-                } else { pendingTap = payload }
+                if acceptsRecipient(payload) { onNotificationTap?(payload) }
+                else if (signedInAccounts != nil && !hasSynchronizedAccounts) || (signedInAccounts == nil && currentUserId == nil) { pendingTap = payload }
             }
             completionHandler()
         }

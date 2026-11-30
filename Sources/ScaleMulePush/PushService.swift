@@ -35,19 +35,28 @@ public final class PushService: ServiceModule, @unchecked Sendable {
                               appVersion: appVersion, osVersion: osVersion, timeZone: timeZone, defaultQuietHours: defaultQuietHours)
     }
 
-    func register(deviceToken: Data, userId: String, session: String, appVersion: String?,
-                  osVersion: String?, timeZone: String = TimeZone.autoupdatingCurrent.identifier,
-                  defaultQuietHours: PushQuietHours? = nil) async -> ApiResponse<PushRegistration> {
+    public func register(deviceToken: Data, userId: String, session: String, appVersion: String? = nil,
+                  osVersion: String? = nil, timeZone: String = TimeZone.autoupdatingCurrent.identifier,
+                  defaultQuietHours: PushQuietHours? = nil, deviceAccountUserIds: [String]? = nil,
+                  accountLabel: String? = nil) async -> ApiResponse<PushRegistration> {
         guard !deviceToken.isEmpty else {
             return .failure(ApiError(code: .unknown, message: "Apple returned an empty device token."))
         }
         guard let expectedUser = UUID(uuidString: userId) else {
             return .failure(ApiError(code: .unknown, message: "Invalid signed-in user ID."))
         }
-        // The server derives the owner from the session. A plain iOS registration
-        // switches off this token's previous account bindings; do not send a user list.
+        // The session proves this account only. An explicit native account list
+        // may retain other accounts that have independently registered themselves.
         var body: [String: Any] = ["token": Self.tokenString(deviceToken), "platform": "ios",
             "registration_source": "scalemule-ios"]
+        if let listed = deviceAccountUserIds {
+            guard listed.count <= 20, listed.allSatisfy({ UUID(uuidString: $0) != nil }),
+                  listed.contains(where: { UUID(uuidString: $0) == expectedUser }) else {
+                return .failure(ApiError(code: .validationError, message: "Invalid signed-in account list."))
+            }
+            body["device_account_user_ids"] = Array(Set(listed.map { $0.lowercased() })).sorted()
+            if let accountLabel { body["account_label"] = accountLabel }
+        }
         if let appVersion { body["app_version"] = appVersion }
         if let osVersion { body["os_version"] = osVersion }
         body["timezone"] = timeZone
