@@ -9,6 +9,7 @@ public enum ProfilePhotoSource: Equatable {
     /// The person's photo library (the system picker: no permission asked).
     case library
     /// The camera. The app's Info.plist needs NSCameraUsageDescription.
+    /// Where there is none, `onProblem` is told and nothing opens.
     case camera
     /// A picture the app already has, such as the current photo to edit again.
     case picture(UIImage)
@@ -66,7 +67,13 @@ private struct ProfilePhotoFlow: ViewModifier {
                 source = nil
                 switch wanted {
                 case .library: showLibrary = true
-                case .camera: showCamera = true
+                case .camera:
+                    // Asking for a camera that is not there raises an exception.
+                    if ProfilePhotoSource.cameraIsAvailable {
+                        showCamera = true
+                    } else {
+                        onProblem("The camera is not available. Choose a photo from your library.")
+                    }
                 case .picture(let image): open { await ProfilePhotoWorkshop.shared.open(image) }
                 }
             }
@@ -106,7 +113,6 @@ private struct ProfilePhotoFlow: ViewModifier {
                     return refusal
                 }
             }
-            .onDisappear { opening?.cancel() }
     }
 
     private func open(_ read: @escaping () async -> UIImage?) {

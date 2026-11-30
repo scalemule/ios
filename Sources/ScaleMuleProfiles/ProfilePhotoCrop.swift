@@ -38,13 +38,27 @@ public struct ProfilePhotoCrop: Equatable, Sendable {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ $0.isFinite }),
               rect.width > 0, rect.height > 0 else { return nil }
-        let bounds = CGRect(origin: .zero, size: size)
-        let pixels = CGRect(
-            x: rect.minX * size.width, y: rect.minY * size.height,
-            width: rect.width * size.width, height: rect.height * size.height
-        ).intersection(bounds)
+        let bounds = CGRect(origin: .zero, size: CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down)))
+        // Each edge goes to its nearest pixel. Rounding outward instead
+        // would add a row or a column to a square that falls between pixels.
+        let left = (rect.minX * size.width).rounded(), top = (rect.minY * size.height).rounded()
+        let right = (rect.maxX * size.width).rounded(), bottom = (rect.maxY * size.height).rounded()
+        let pixels = CGRect(x: left, y: top, width: right - left, height: bottom - top).intersection(bounds)
         guard !pixels.isNull, pixels.width >= 1, pixels.height >= 1 else { return nil }
-        return pixels.integral.intersection(bounds)
+        return pixels
+    }
+
+    /// `pixelRect` made exactly square: the shorter side, about the same
+    /// middle. A square chosen on a small preview can come out a pixel
+    /// longer one way on the full picture.
+    public func squarePixelRect(in size: CGSize) -> CGRect? {
+        guard let pixels = pixelRect(in: size) else { return nil }
+        let side = min(pixels.width, pixels.height)
+        return CGRect(
+            x: pixels.minX + ((pixels.width - side) / 2).rounded(.down),
+            y: pixels.minY + ((pixels.height - side) / 2).rounded(.down),
+            width: side, height: side
+        )
     }
 }
 
@@ -62,23 +76,53 @@ public actor ProfilePhotoWorkshop {
     /// with a fixed ceiling on memory. What is sent stays far smaller.
     public static let editingSide = 4096
 
-    /// The chosen part of `image`, upright. Nil when it cannot be read.
-    public func cut(_ image: UIImage, to crop: ProfilePhotoCrop) -> UIImage? {
+    /// The chosen square of `image`, upright, at most `maxSide` pixels a
+    /// side. Nil when it cannot be read.
+    public func cut(_ image: UIImage, to crop: ProfilePhotoCrop, maxSide: CGFloat = .greatestFiniteMagnitude) -> UIImage? {
         guard let cg = image.cgImage else { return nil }
+        let square: CGImage
         if image.imageOrientation == .up {
-            if crop.isIdentity { return image }
-            guard let rect = crop.pixelRect(in: CGSize(width: cg.width, height: cg.height)),
+            guard let rect = crop.squarePixelRect(in: CGSize(width: cg.width, height: cg.height)),
                   let output = cg.cropping(to: rect) else { return nil }
-            return UIImage(cgImage: output)
+            square = output
+        } else {
+            let upright = CIImage(cgImage: cg).oriented(CGImagePropertyOrientation(image.imageOrientation))
+            guard let rect = crop.squarePixelRect(in: upright.extent.size) else { return nil }
+            let part = CGRect(
+                x: upright.extent.minX + rect.minX, y: upright.extent.maxY - rect.maxY,
+                width: rect.width, height: rect.height
+            )
+            guard let output = PhotoLookEngine.render(upright.cropped(to: part)) else { return nil }
+            square = output
         }
-        let upright = CIImage(cgImage: cg).oriented(CGImagePropertyOrientation(image.imageOrientation))
-        guard let rect = crop.pixelRect(in: upright.extent.size) else { return nil }
-        let part = CGRect(
-            x: upright.extent.minX + rect.minX, y: upright.extent.maxY - rect.maxY,
-            width: rect.width, height: rect.height
-        )
-        guard let output = PhotoLookEngine.render(upright.cropped(to: part)) else { return nil }
-        return UIImage(cgImage: output)
+        guard maxSide >= 1, CGFloat(square.width) > maxSide else { return UIImage(cgImage: square) }
+        let side = maxSide.rounded(.down)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let smaller = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            UIImage(cgImage: square).draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        return smaller
+    }
+
+    /// A picture with see-through parts, on white: what is saved is on white
+    /// too, and the editor's black background would hide a dark logo.
+    private func onWhite(_ cg: CGImage) -> CGImage {
+        switch cg.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return cg
+        default: break
+        }
+        let size = CGSize(width: cg.width, height: cg.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let flat = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIImage(cgImage: cg).draw(in: CGRect(origin: .zero, size: size))
+        }
+        return flat.cgImage ?? cg
     }
 
     /// A picture from the library (JPEG, HEIC, PNG...) ready for editing:
@@ -91,17 +135,17 @@ public actor ProfilePhotoWorkshop {
                   kCGImageSourceThumbnailMaxPixelSize: Self.editingSide,
                   kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        return UIImage(cgImage: onWhite(cg))
     }
 
     /// The same for a picture already in memory (one just taken).
     public func open(_ image: UIImage) -> UIImage? {
         guard let cg = image.cgImage else { return nil }
-        if image.imageOrientation == .up, max(cg.width, cg.height) <= Self.editingSide { return UIImage(cgImage: cg) }
+        if image.imageOrientation == .up, max(cg.width, cg.height) <= Self.editingSide { return UIImage(cgImage: onWhite(cg)) }
         let upright = CIImage(cgImage: cg).oriented(CGImagePropertyOrientation(image.imageOrientation))
         let scale = min(1, CGFloat(Self.editingSide) / max(upright.extent.width, upright.extent.height))
         guard let output = PhotoLookEngine.render(upright.transformed(by: CGAffineTransform(scaleX: scale, y: scale))) else { return nil }
-        return UIImage(cgImage: output)
+        return UIImage(cgImage: onWhite(output))
     }
 }
 #endif

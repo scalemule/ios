@@ -112,8 +112,9 @@ public final class ProfilePhotoService: @unchecked Sendable {
     }
     #endif
 
-    /// Delete a picture `uploadPublicPicture` made, by its link, once nothing
-    /// points at it any more. Links this service did not make are left alone.
+    /// Delete a public picture by its link, once nothing points at it any
+    /// more. Any public Photos link of this app counts (a logo from
+    /// `uploadPublicPicture`, a profile photo); other links are left alone.
     public func deletePublicPicture(at url: URL?) async {
         await deletePhoto(behind: url)
     }
@@ -173,9 +174,13 @@ public final class ProfilePhotoService: @unchecked Sendable {
         switch updated {
         case .success:
             if previous != url { await deletePhoto(behind: previous) }
-        case .failure:
+        case .failure(let error):
             // The profile still points at the old photo: drop the new one.
-            _ = await photos.delete(id: photo.id)
+            // Not when the answer was lost on the way: the change may have
+            // been made, and the profile must not point at a deleted picture.
+            if error.code != .timeout && error.code != .networkError {
+                _ = await photos.delete(id: photo.id)
+            }
         }
         return updated
     }

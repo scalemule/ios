@@ -31,6 +31,27 @@ final class PublicPictureTests: XCTestCase {
         XCTAssertEqual(full, CGRect(x: 1000, y: 200, width: 1600, height: 1600))
     }
 
+    /// A square chosen on a preview (3000 x 2001 shown at 1600 x 1067) falls
+    /// between pixels of the full picture; what is cut is still an exact
+    /// square, inside it.
+    func testTheCutIsAnExactSquareWhenTheChoiceFallsBetweenPixels() throws {
+        for size in [CGSize(width: 3000, height: 2001), CGSize(width: 4032, height: 3024), CGSize(width: 2001, height: 3000)] {
+            // The preview is the picture at 1600 px, its short side rounded.
+            let scale = 1600 / max(size.width, size.height)
+            let preview = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+            let crop = ProfilePhotoCrop.centeredSquare(in: preview)
+            let square = try XCTUnwrap(crop.squarePixelRect(in: size))
+            XCTAssertEqual(square.width, square.height, "\(size)")
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(square), "\(size)")
+            XCTAssertEqual(square.minX, square.minX.rounded())
+            XCTAssertEqual(square.minY, square.minY.rounded())
+            XCTAssertLessThanOrEqual(abs(square.width - min(size.width, size.height)), 2, "\(size)")
+        }
+        let zoomed = ProfilePhotoCrop(rect: CGRect(x: 0.3333, y: 0.2, width: 0.25, height: 0.3745))
+        let square = try XCTUnwrap(zoomed.squarePixelRect(in: CGSize(width: 3000, height: 2001)))
+        XCTAssertEqual(square.width, square.height)
+    }
+
     func testPixelRectStaysInsideThePictureAndRefusesNothing() {
         let over = ProfilePhotoCrop(rect: CGRect(x: 0.8, y: 0.8, width: 0.5, height: 0.5))
         XCTAssertEqual(over.pixelRect(in: CGSize(width: 100, height: 100)), CGRect(x: 80, y: 80, width: 20, height: 20))

@@ -68,7 +68,7 @@ public struct ProfilePhotoEditor: View {
     @State private var saving = false
     @State private var problem: String?
 
-    /// Longest side of the picture handed to `onSave`.
+    /// The picture handed to `onSave` is a square of at most this many pixels a side.
     public static let outputSide: CGFloat = 2048
 
     public init(
@@ -154,7 +154,7 @@ public struct ProfilePhotoEditor: View {
                 Text("Pinch to zoom. Drag to move.")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
-                if let start, start != crop {
+                if let start, moved(from: start) {
                     Button("Reset") {
                         crop = start
                         revision += 1
@@ -253,6 +253,13 @@ public struct ProfilePhotoEditor: View {
 
     // MARK: - Work
 
+    /// The person changed the framing. A new layout (rotation, a resize)
+    /// republishes the same framing a hair off; that is not a change.
+    private func moved(from start: ProfilePhotoCrop) -> Bool {
+        let a = start.rect, b = crop.rect
+        return [a.minX - b.minX, a.minY - b.minY, a.width - b.width, a.height - b.height].contains { abs($0) > 0.001 }
+    }
+
     private func prepare() async {
         guard shown == nil else { return }
         let preview = await renderer.renderPreview(PhotoEdits())
@@ -285,7 +292,7 @@ public struct ProfilePhotoEditor: View {
         let chosen = edits(look), part = crop
         Task {
             let full = await renderer.renderFinal(chosen, maxSide: Self.outputSide)
-            guard let finished = await ProfilePhotoWorkshop.shared.cut(full, to: part) else {
+            guard let finished = await ProfilePhotoWorkshop.shared.cut(full, to: part, maxSide: Self.outputSide) else {
                 problem = "This picture could not be prepared. Choose another one."
                 saving = false
                 return

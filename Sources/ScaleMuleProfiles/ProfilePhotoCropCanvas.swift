@@ -104,6 +104,13 @@ final class ProfilePhotoCropCanvas: UIView, UIScrollViewDelegate {
         publish()
     }
 
+    /// The whole canvas moves the picture, not only the window: a finger
+    /// that lands in the shade around it drags and pinches too.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point) else { return nil }
+        return scroll
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
     func scrollViewDidScroll(_ scrollView: UIScrollView) { if !configuring { publish() } }
     func scrollViewDidZoom(_ scrollView: UIScrollView) { if !configuring { publish() } }
