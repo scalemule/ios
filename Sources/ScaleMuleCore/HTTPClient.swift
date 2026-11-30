@@ -349,7 +349,9 @@ public actor HTTPClient {
            !envelope.success, let errDetail = envelope.error {
             let code = errDetail.code.flatMap { ErrorCode(rawValue: $0) } ?? errorCodeFromStatus(statusCode)
             let message = errDetail.message ?? "Request failed"
-            let details = (envelope.data?.value as? [String: Any])?.mapValues { AnyCodable($0) }
+            // Extra fields arrive in the envelope's `data` object or in the
+            // error's own `details`.
+            let details = (envelope.data?.value as? [String: Any])?.mapValues { AnyCodable($0) } ?? errDetail.details
             return ApiError(
                 code: code,
                 message: message,

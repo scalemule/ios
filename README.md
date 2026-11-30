@@ -47,6 +47,7 @@ Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemu
 | `ScaleMuleProfiles` | Add, change or remove your profile photo; other people's names and photos, cached |
 | `ScaleMuleMediaPosts` | A photo and video feed kit: `MediaPost`, `MediaPostPublisher`, `SocialFeedModel` (everyone / mine / nearby, saved first page, new-post polling, likes, hiding), `RemotePhotoView`, `RemoteVideoView`, `ProfileAvatarView` |
 | `ScaleMuleCommunityMaps` | Community map guides: a guide's towns and places, a town drawn from its atlas with glowing streets (`AtlasMapView`), sharing a place at street level with photos or video |
+| `ScaleMuleLeaderboard` | Boards with daily, weekly, monthly or all-time periods: rankings, a player's own place, team standings, records, sending a score, and the name and team a player is shown with |
 
 ## Quick Start
 
@@ -317,6 +318,50 @@ let result = await maps.finish(receipt.id)                      // .published, .
 ```
 
 Show `guide.policy.text` and `guide.policy.publicStreetText` before the first send: sending records that the person agreed to them. A guide that publishes without an editor answers `.published` (or `.pending` while the photos are checked; ask `finish` again); every other guide, and anything the server will not show as given (a house number in the street or the title), answers `.review`. `mine()` lists the person's contributions and `withdraw(_:)` takes one back. `MapMediaStore` and `MapMediaImage` load the guide's pictures (fetched once, scaled, kept on disk).
+
+## Leaderboards (Leaderboard)
+
+A board ranks the scores of an app's players. It has periods (a day, a week, a month, or one list for all time): a score belongs to one period and nothing is reset when the next one starts. The app sets each board's rules in ScaleMule: which score is kept (the last, the best or the first of a period), the bounds a score must be within, whether players send their own score, and whether the board can be read with no one signed in.
+
+```swift
+import ScaleMuleLeaderboard
+
+let boards = LeaderboardService(app: app)
+guard case .success(let board) = await boards.board(named: "daily") else { return }
+let today = LeaderboardPeriod.dayKey()                    // the calendar day where the person is: "2026-11-30"
+
+// Read: no sign-in needed on a board that allows it
+let top = await boards.rankings(boardId: board.id, period: today, limit: 25)
+let teams = await boards.teamStandings(boardId: board.id, period: today)
+let best = await boards.records(boardId: board.id)        // each player's best score ever
+
+// The signed-in player
+let mine = await boards.myStanding(boardId: board.id, period: today)   // their row and the rows around it
+switch await boards.submitScore(boardId: board.id, score: 420, period: today) {
+case .success(let kept): print(kept.accepted, kept.score)  // the score the board keeps now
+case .failure(let error): print(error.userFacingMessage)
+}
+```
+
+Send `period` with a score on a daily board: without it the server uses the UTC date, which is not the person's day near midnight. A board that keeps the first or the best score answers a later one with `accepted == false` and the kept score; that is a success, not an error. `LeaderboardPeriod.weekly.key()` and `.monthly.key()` give the keys of the week (`2026-W49`) and month (`2026-11`) for reading those boards.
+
+A player chooses the name they are shown with and may state a team. Both belong to the player, not to a score, so a renamed player's older scores show the new name.
+
+```swift
+switch await boards.savePlayer(displayName: name, team: team) {    // team nil takes the team off
+case .success(let player): show(player)
+case .failure(let error):
+    switch LeaderboardError(error) {
+    case .invalid(.displayName, let message): nameMessage = message
+    case .invalid(.team, let message): teamMessage = message
+    case .teamChangeTooSoon(let daysLeft, let message): teamMessage = message   // daysLeft: 5
+    case .notSignedIn: askToSignIn()
+    default: banner = error.userFacingMessage
+    }
+}
+```
+
+A player may change to another team once in 7 days; `player()` says when (`canChangeTeamDate`, `daysUntilTeamChange()`). `myStanding`, `submitScore`, `player` and `savePlayer` are the signed-in player's own: with no one signed in they fail as `.notSignedIn` before anything is sent.
 
 ## Photo feed (Social + Photos)
 

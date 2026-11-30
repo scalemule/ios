@@ -21,5 +21,6 @@
 @_exported import ScaleMuleChat
 @_exported import ScaleMuleConnections
 @_exported import ScaleMuleCommunityMaps
+@_exported import ScaleMuleLeaderboard
 
 @_exported import ScaleMuleCommerce

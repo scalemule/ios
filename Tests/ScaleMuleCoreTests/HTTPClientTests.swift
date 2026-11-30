@@ -94,6 +94,35 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertNil(error.field)
     }
 
+    /// A refusal's extra fields arrive in the envelope's `data` object or in
+    /// the error's own `details`; both reach `ApiError.details`.
+    func testEnvelopeErrorKeepsItsDetails() async {
+        let (app, _) = createTestClient()
+        defer { MockURLProtocol.requestHandler = nil }
+
+        let bodies = [
+            #"{"success": false, "error": {"code": "CONFLICT", "message": "Not yet", "details": {"retry_after_days": 3}}}"#,
+            #"{"success": false, "data": {"retry_after_days": 3}, "error": {"code": "CONFLICT", "message": "Not yet"}}"#,
+            #"{"success": false, "data": {"retry_after_days": 3}, "error": {"code": "CONFLICT", "message": "Not yet", "details": {"retry_after_days": 9}}}"#,
+        ]
+        for body in bodies {
+            MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 409, json: body) }
+            let result: ApiResponse<AuthUser> = await app.client.request(RequestOptions(
+                method: .put, path: "/v1/test", credential: .none))
+            guard case .failure(let error) = result else { return XCTFail("expected a refusal") }
+            XCTAssertEqual(error.details?["retry_after_days"]?.value as? Int, 3, body)
+            XCTAssertEqual(error.message, "Not yet")
+        }
+
+        MockURLProtocol.requestHandler = { _ in
+            TestFixtures.mockResponse(statusCode: 409, json: #"{"success": false, "error": {"code": "CONFLICT", "message": "Not yet"}}"#)
+        }
+        let plain: ApiResponse<AuthUser> = await app.client.request(RequestOptions(
+            method: .put, path: "/v1/test", credential: .none))
+        guard case .failure(let error) = plain else { return XCTFail("expected a refusal") }
+        XCTAssertNil(error.details)
+    }
+
     func test204NoContent() async {
         let (app, _) = createTestClient()
 
