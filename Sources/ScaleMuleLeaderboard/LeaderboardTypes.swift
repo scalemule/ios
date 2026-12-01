@@ -246,6 +246,10 @@ public struct LeaderboardEntry: Codable, Sendable, Equatable, Identifiable {
     public let period: String?
     /// The app's own JSON sent with the score.
     public let metadata: [String: AnyCodable]?
+    /// The player's current profile photo (a small square on the public
+    /// CDN), filled in by the board on every read; nil when there is none to
+    /// show. Only HTTPS links are kept.
+    public let avatarURL: URL?
 
     public var id: String { userId }
 
@@ -260,7 +264,8 @@ public struct LeaderboardEntry: Codable, Sendable, Equatable, Identifiable {
         score: Int,
         achievedAt: String? = nil,
         period: String? = nil,
-        metadata: [String: AnyCodable]? = nil
+        metadata: [String: AnyCodable]? = nil,
+        avatarURL: URL? = nil
     ) {
         self.rank = rank
         self.userId = userId
@@ -270,6 +275,7 @@ public struct LeaderboardEntry: Codable, Sendable, Equatable, Identifiable {
         self.achievedAt = achievedAt
         self.period = period
         self.metadata = metadata
+        self.avatarURL = avatarURL
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -279,6 +285,7 @@ public struct LeaderboardEntry: Codable, Sendable, Equatable, Identifiable {
         case team, score
         case achievedAt = "achieved_at"
         case period, metadata
+        case avatarURL = "avatar_url"
     }
 
     private enum AlternateKeys: String, CodingKey {
@@ -299,6 +306,7 @@ public struct LeaderboardEntry: Codable, Sendable, Equatable, Identifiable {
         achievedAt = try c.decodeIfPresent(String.self, forKey: .achievedAt)
         period = try c.decodeIfPresent(String.self, forKey: .period)
         metadata = LeaderboardMetadata.decode(from: c, forKey: .metadata)
+        avatarURL = LeaderboardText.photo(try? c.decodeIfPresent(String.self, forKey: .avatarURL))
     }
 }
 
@@ -510,6 +518,14 @@ enum LeaderboardText {
     static func shown(_ text: String?) -> String? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return trimmed
+    }
+
+    /// A photo link to show: HTTPS with a host, else nil. An odd value never
+    /// fails a row.
+    static func photo(_ text: String?) -> URL? {
+        guard let trimmed = shown(text), let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 }
 
