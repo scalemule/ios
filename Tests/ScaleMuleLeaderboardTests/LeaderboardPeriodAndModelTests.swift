@@ -110,7 +110,8 @@ final class LeaderboardPeriodAndModelTests: XCTestCase {
         )
         let entry = LeaderboardEntry(
             rank: 1, userId: "u1", displayName: "Ada 🌊", team: "東京", score: 980,
-            achievedAt: "2026-11-30T18:04:05Z", period: "2026-11-30", metadata: ["seconds": AnyCodable(42)]
+            achievedAt: "2026-11-30T18:04:05Z", period: "2026-11-30", metadata: ["seconds": AnyCodable(42)],
+            avatarURL: URL(string: "https://cdn-public.scalemule.com/app/anonymous/photos/p1/w256_h256_cover_q85_jpeg.jpeg")
         )
         let bare = LeaderboardEntry(rank: 2, userId: "u2", score: 0)
         let player = LeaderboardPlayer(displayName: "Ada", team: nil, canChangeTeamAt: "2026-12-05T10:00:00Z")
@@ -128,6 +129,10 @@ final class LeaderboardPeriodAndModelTests: XCTestCase {
         XCTAssertEqual(try roundTrip(player), player)
 
         XCTAssertNotEqual(entry, bare)
+        XCTAssertNotEqual(entry, LeaderboardEntry(
+            rank: 1, userId: "u1", displayName: "Ada 🌊", team: "東京", score: 980,
+            achievedAt: "2026-11-30T18:04:05Z", period: "2026-11-30", metadata: ["seconds": AnyCodable(42)]
+        ))
         XCTAssertNotEqual(player, LeaderboardPlayer(displayName: "Ada", team: "Night Owls", canChangeTeamAt: "2026-12-05T10:00:00Z"))
     }
 
@@ -148,6 +153,29 @@ final class LeaderboardPeriodAndModelTests: XCTestCase {
         XCTAssertEqual(row["user_id"] as? String, "u1")
         XCTAssertEqual(row["display_name"] as? String, "Ada")
         XCTAssertEqual(row["achieved_at"] as? String, "2026-11-30T18:04:05Z")
+        XCTAssertNil(row["avatar_url"])
+    }
+
+    func testARowCarriesThePlayersPhotoWhenItIsASafeLink() throws {
+        func photo(_ value: String) throws -> URL? {
+            let json = #"{"rank": 1, "user_id": "u1", "score": 5, "avatar_url": \#(value)}"#
+            return try JSONDecoder().decode(LeaderboardEntry.self, from: Data(json.utf8)).avatarURL
+        }
+        let link = "https://cdn-public.scalemule.com/01a22e45-65b7-7310-a1d8-b72c74b04ba7/anonymous/photos/01a2c0de-1111-7222-8333-944455556666/w256_h256_cover_q85_jpeg.jpeg"
+        XCTAssertEqual(try photo("\"\(link)\""), URL(string: link))
+        XCTAssertEqual(try photo("\"  \(link) \""), URL(string: link))
+        XCTAssertNil(try photo("null"))
+        XCTAssertNil(try photo("\"\""))
+        XCTAssertNil(try photo("\"http://cdn-public.scalemule.com/a.jpeg\""))
+        XCTAssertNil(try photo("\"javascript:alert(1)\""))
+        XCTAssertNil(try photo("\"not a link\""))
+        XCTAssertNil(try photo("42"), "an odd value never fails the row")
+        let missing = try JSONDecoder().decode(LeaderboardEntry.self, from: Data(#"{"rank": 1, "user_id": "u1", "score": 5}"#.utf8))
+        XCTAssertNil(missing.avatarURL)
+
+        let shown = LeaderboardEntry(rank: 1, userId: "u1", score: 5, avatarURL: URL(string: link))
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(shown)) as? [String: Any])
+        XCTAssertEqual(row["avatar_url"] as? String, link)
     }
 
     func testARowWithoutAUserOrAScoreIsNotARow() {

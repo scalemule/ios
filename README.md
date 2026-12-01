@@ -361,6 +361,8 @@ case .failure(let error):
 }
 ```
 
+Every row a board returns (rankings, `myStanding`, records) carries the player's current profile photo as `avatarURL`: the account's photo (set with `ProfilePhotoService` from `ScaleMuleProfiles`), filled in by the board for the whole page, so the app never looks people up one by one. It is nil when the player has no photo, when the photo was not uploaded through ScaleMule Photos for this app, or when a moderator took the player's board profile down.
+
 A player may change to another team once in 7 days; `player()` says when (`canChangeTeamDate`, `daysUntilTeamChange()`). `myStanding`, `submitScore`, `player` and `savePlayer` are the signed-in player's own: with no one signed in they fail as `.notSignedIn` before anything is sent.
 
 ## Photo feed (Social + Photos)
