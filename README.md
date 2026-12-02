@@ -1084,6 +1084,9 @@ avatars. It uses an opaque player ID, never an email or phone number.
 `ScaleMuleProfiles.LeaderboardAvatarView(url:playerId:)` accepts only scanned
 ScaleMule profile photo URLs; otherwise it shows that player's stable avatar.
 `ProfilePhotoEditor` supplies the shared photo crop, pan, zoom and adjustments.
+Its header moves the title above the actions when long labels or larger text
+need more space. Use `ProfilePhotoEditorStyle.Shape.square` for tiled puzzle
+pictures; circle and rounded-square profile/logo guides remain available.
 Apps save only the explicitly chosen board name and optional team through
 `LeaderboardService.updatePlayer`; do not copy the authentication name into it.
 Sanitize public reads with `LeaderboardIdentity.shown(_:id:)` as well.
