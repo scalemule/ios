@@ -11,6 +11,8 @@ public struct ProfilePhotoEditorStyle: Sendable {
     public enum Shape: Sendable, Equatable {
         case circle
         case roundedSquare
+        /// The entire square is visible, for pictures used in tiled puzzles.
+        case square
 
         /// Corner radius of `roundedSquare` as a fraction of its side.
         public static let cornerFraction: CGFloat = 0.22
@@ -57,6 +59,8 @@ public struct ProfilePhotoEditor: View {
     private let style: ProfilePhotoEditorStyle
     private let onCancel: () -> Void
     private let onSave: (UIImage) async -> String?
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .caption2) private var lookLabelHeight: CGFloat = 14
 
     @State private var renderer: PhotoRenderer
     @State private var look: PhotoLook = .original
@@ -88,11 +92,21 @@ public struct ProfilePhotoEditor: View {
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                topBar
-                canvas
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                controls
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    topBar
+                    if textSize.isAccessibilitySize {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                canvas.frame(height: geometry.size.width)
+                                controls
+                            }
+                        }
+                    } else {
+                        canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        controls
+                    }
+                }
             }
             if saving { savingCover }
         }
@@ -104,35 +118,68 @@ public struct ProfilePhotoEditor: View {
     // MARK: - Parts
 
     private var topBar: some View {
-        ZStack {
-            Text(style.title)
-                .font(.headline)
-                .foregroundColor(.white)
-                .accessibilityAddTraits(.isHeader)
-            HStack {
-                Button("Cancel", action: onCancel)
-                    .font(.body)
-                    .foregroundColor(.white)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("photoEditorCancel")
-                Spacer()
-                Button(action: save) {
-                    Text(style.saveTitle)
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(style.onAccent)
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 36)
-                        .background(style.accent, in: Capsule())
-                        .frame(minHeight: 44)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                cancelButton.fixedSize()
+                Spacer(minLength: 0)
+                title.fixedSize()
+                Spacer(minLength: 0)
+                saveButton.fixedSize()
+            }
+            VStack(spacing: 6) {
+                title
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        cancelButton.fixedSize()
+                        Spacer(minLength: 8)
+                        saveButton.fixedSize()
+                    }
+                    VStack(spacing: 6) {
+                        saveButton
+                        cancelButton
+                    }
                 }
-                .disabled(shown == nil)
-                .opacity(shown == nil ? 0.5 : 1)
-                .accessibilityIdentifier("photoEditorSave")
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+        .padding(.bottom, 6)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(saving)
+    }
+
+    private var title: some View {
+        Text(style.title)
+            .font(.headline)
+            .foregroundColor(.white)
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("photoEditorTitle")
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: onCancel)
+            .font(.body)
+            .foregroundColor(.white)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("photoEditorCancel")
+    }
+
+    private var saveButton: some View {
+        Button(action: save) {
+            Text(style.saveTitle)
+                .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundColor(style.onAccent)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 36)
+                .background(style.accent, in: Capsule())
+                .frame(minHeight: 44)
+        }
+        .disabled(shown == nil)
+        .opacity(shown == nil ? 0.5 : 1)
+        .accessibilityIdentifier("photoEditorSave")
     }
 
     @ViewBuilder
@@ -154,6 +201,8 @@ public struct ProfilePhotoEditor: View {
                 Text("Pinch to zoom. Drag to move.")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let start, moved(from: start) {
                     Button("Reset") {
                         crop = start
@@ -170,6 +219,7 @@ public struct ProfilePhotoEditor: View {
                     .font(.footnote.weight(.medium))
                     .foregroundColor(Color(red: 1, green: 0.55, blue: 0.5))
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24)
                     .accessibilityIdentifier("photoEditorProblem")
             }
@@ -210,6 +260,7 @@ public struct ProfilePhotoEditor: View {
                                 .overlay(outline(side: 60).stroke(chosen ? style.accent : Color.white.opacity(0.18), lineWidth: chosen ? 2.5 : 1))
                                 Text(item.name)
                                     .font(.caption2.weight(chosen ? .bold : .medium))
+                                    .fixedSize()
                                     .foregroundColor(chosen ? style.accent : .white.opacity(0.8))
                             }
                         }
@@ -224,7 +275,7 @@ public struct ProfilePhotoEditor: View {
                 .padding(.vertical, 3)
             }
         }
-        .frame(height: 90)
+        .frame(height: 60 + 6 + lookLabelHeight + 10)
     }
 
     private var savingCover: some View {
@@ -246,6 +297,7 @@ public struct ProfilePhotoEditor: View {
     private func outline(side: CGFloat) -> AnyShape {
         switch style.shape {
         case .circle: return AnyShape(Circle())
+        case .square: return AnyShape(Rectangle())
         case .roundedSquare:
             return AnyShape(RoundedRectangle(cornerRadius: side * ProfilePhotoEditorStyle.Shape.cornerFraction, style: .continuous))
         }

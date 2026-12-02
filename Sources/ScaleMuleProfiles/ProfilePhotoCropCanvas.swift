@@ -194,6 +194,7 @@ private final class CropWindow: UIView {
         let border: UIBezierPath
         switch shape {
         case .circle: border = UIBezierPath(ovalIn: cropRect)
+        case .square: border = UIBezierPath(rect: cropRect)
         case .roundedSquare: border = UIBezierPath(roundedRect: cropRect, cornerRadius: cropRect.width * ProfilePhotoEditorStyle.Shape.cornerFraction)
         }
         shade.append(border)
