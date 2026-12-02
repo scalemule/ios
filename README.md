@@ -1073,3 +1073,22 @@ Decoded images use a 16 MB / 64-entry memory cache; transparent PNG thumbnails
 use a 32 MB / 64-file disk cache. Artwork expires within 24 hours; shorter CDN
 `max-age` and `no-store`/`no-cache` directives are respected. Memory warnings drop
 decoded images. No catalogue or artwork prefetch is added to feed startup.
+
+## Private game profiles
+
+Use `ScaleMuleLeaderboard.LeaderboardIdentity` for generated public names,
+contact validation and identifying the viewer's own row. The catalogue has
+1,000 adjective/noun pairs, stable numeric suffixes, and 100 symbol/colour
+avatars. It uses an opaque player ID, never an email or phone number.
+
+`ScaleMuleProfiles.LeaderboardAvatarView(url:playerId:)` accepts only scanned
+ScaleMule profile photo URLs; otherwise it shows that player's stable avatar.
+`ProfilePhotoEditor` supplies the shared photo crop, pan, zoom and adjustments.
+Apps save only the explicitly chosen board name and optional team through
+`LeaderboardService.updatePlayer`; do not copy the authentication name into it.
+Sanitize public reads with `LeaderboardIdentity.shown(_:id:)` as well.
+
+Use `LeaderboardSubmissionLedger(namespace:defaults:)` to scope a local
+submission marker to the board, account and period. The server remains the
+authority on first attempts and retries. Clear displayed profile/standing state
+when the authenticated account changes.
