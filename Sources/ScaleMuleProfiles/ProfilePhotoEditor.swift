@@ -59,6 +59,8 @@ public struct ProfilePhotoEditor: View {
     private let style: ProfilePhotoEditorStyle
     private let onCancel: () -> Void
     private let onSave: (UIImage) async -> String?
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .caption2) private var lookLabelHeight: CGFloat = 14
 
     @State private var renderer: PhotoRenderer
     @State private var look: PhotoLook = .original
@@ -90,11 +92,21 @@ public struct ProfilePhotoEditor: View {
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                topBar
-                canvas
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                controls
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    topBar
+                    if textSize.isAccessibilitySize {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                canvas.frame(height: geometry.size.width)
+                                controls
+                            }
+                        }
+                    } else {
+                        canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        controls
+                    }
+                }
             }
             if saving { savingCover }
         }
@@ -116,16 +128,23 @@ public struct ProfilePhotoEditor: View {
             }
             VStack(spacing: 6) {
                 title
-                HStack(spacing: 16) {
-                    cancelButton
-                    Spacer(minLength: 8)
-                    saveButton
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        cancelButton.fixedSize()
+                        Spacer(minLength: 8)
+                        saveButton.fixedSize()
+                    }
+                    VStack(spacing: 6) {
+                        saveButton
+                        cancelButton
+                    }
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 6)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(saving)
     }
 
@@ -151,6 +170,7 @@ public struct ProfilePhotoEditor: View {
             Text(style.saveTitle)
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundColor(style.onAccent)
                 .padding(.horizontal, 18)
                 .frame(minHeight: 36)
@@ -181,6 +201,8 @@ public struct ProfilePhotoEditor: View {
                 Text("Pinch to zoom. Drag to move.")
                     .font(.footnote)
                     .foregroundColor(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let start, moved(from: start) {
                     Button("Reset") {
                         crop = start
@@ -197,6 +219,7 @@ public struct ProfilePhotoEditor: View {
                     .font(.footnote.weight(.medium))
                     .foregroundColor(Color(red: 1, green: 0.55, blue: 0.5))
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24)
                     .accessibilityIdentifier("photoEditorProblem")
             }
@@ -237,6 +260,7 @@ public struct ProfilePhotoEditor: View {
                                 .overlay(outline(side: 60).stroke(chosen ? style.accent : Color.white.opacity(0.18), lineWidth: chosen ? 2.5 : 1))
                                 Text(item.name)
                                     .font(.caption2.weight(chosen ? .bold : .medium))
+                                    .fixedSize()
                                     .foregroundColor(chosen ? style.accent : .white.opacity(0.8))
                             }
                         }
@@ -251,7 +275,7 @@ public struct ProfilePhotoEditor: View {
                 .padding(.vertical, 3)
             }
         }
-        .frame(height: 90)
+        .frame(height: 60 + 6 + lookLabelHeight + 10)
     }
 
     private var savingCover: some View {
