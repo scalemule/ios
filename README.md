@@ -534,6 +534,33 @@ PlayerLayerView(player: model.player, gravity: .resizeAspectFill)
 model.play(); model.togglePause(); model.isMuted = true
 ```
 
+## Posts for groups: a family circle (Social + Entities)
+
+A post can be made for groups instead of for everyone: only the members of those groups see it, like
+it and comment on it, and its photos and videos stay private to them. A group is a shared entity
+(`ScaleMuleEntities`), for example a circle. The app must have turned group posts on in its Social
+post settings (off by default); the person must be a member who may post in every group they name.
+
+```swift
+// Post to one or more circles (1 to 20).
+_ = await social.createPost(content: "Sunday lunch", mediaIds: [photoId],
+                            visibility: .groups, groupIds: [familyId, friendsId])
+
+// Through the upload queue: the groups travel with the upload.
+queue.post(photo: image, attributes: MediaPostAttributes.make(caption: "Sunday lunch", location: nil,
+                                                              groupIds: [familyId]))
+// ... and MediaPostPublisher.publish(upload, authorName:) makes the post for those groups.
+
+// Read: the posts of the person's circles, newest first (name every circle for Home, one for its page).
+let page = await social.groupFeedPage(groupIds: myCircleIds)                 // first page
+let older = await social.groupFeedPage(groupIds: myCircleIds, before: cursor) // page.nextCursor
+```
+
+`SocialPost.visibleToGroupIds` and `MediaPost.groupIds` hold the post's groups: all of them on your own
+post, on anyone else's only the ones you are in yourself. Groups you are not in are ignored by the
+group feed. A post cannot become a group post later, and its groups do not change. Photos and videos
+of a group post open through the usual `PhotosService` and `VideosService` calls for the members.
+
 ## Location: privacy and "around me" (Social + Location)
 
 People pick per post how much of where they are to share; nobody's spot is

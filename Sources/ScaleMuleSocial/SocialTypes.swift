@@ -9,7 +9,9 @@ public enum PostVisibility: String, Sendable, Codable {
     case followers
     /// Only the author.
     case `private`
-    /// Members of the listed groups.
+    /// Only the members of the groups the post was made for (`groupIds` in
+    /// `SocialService.createPost`): a family circle. The app must have
+    /// turned group posts on.
     case groups
 }
 
@@ -23,6 +25,10 @@ public struct SocialPost: Sendable, Decodable, Identifiable, Equatable {
     public let mediaUrls: [String]?
     public let mediaIds: [String]?
     public let visibility: PostVisibility
+    /// For a `.groups` post: the groups it was made for. Its author gets all
+    /// of them; anyone else only the ones they are in themselves. Nil for
+    /// every other post.
+    public let visibleToGroupIds: [String]?
     public let tags: [String]?
     public let metadata: [String: AnyCodable]?
     /// Where the post was, as its author chose to share it.
@@ -56,6 +62,7 @@ public struct SocialPost: Sendable, Decodable, Identifiable, Equatable {
         case mediaUrls = "media_urls"
         case mediaIds = "media_ids"
         case visibility, tags, metadata, location
+        case visibleToGroupIds = "visible_to_group_ids"
         case likesCount = "likes_count"
         case likedByMe = "liked_by_me"
         case commentsCount = "comments_count"
@@ -75,6 +82,7 @@ public struct SocialPost: Sendable, Decodable, Identifiable, Equatable {
         mediaUrls = try c.decodeIfPresent([String].self, forKey: .mediaUrls)
         mediaIds = try c.decodeIfPresent([String].self, forKey: .mediaIds)
         visibility = (try? c.decode(PostVisibility.self, forKey: .visibility)) ?? .public
+        visibleToGroupIds = (try? c.decodeIfPresent([String].self, forKey: .visibleToGroupIds)) ?? nil
         tags = try c.decodeIfPresent([String].self, forKey: .tags)
         metadata = try c.decodeIfPresent([String: AnyCodable].self, forKey: .metadata)
         location = try? c.decodeIfPresent(SharedLocation.self, forKey: .location)

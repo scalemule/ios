@@ -42,4 +42,26 @@ extension SocialService {
             method: .get, path: "/v1/social/feed", query: query, credential: .accessToken
         ))
     }
+
+    /// The posts made for groups the signed-in person is in (a family
+    /// circle), newest first: name the person's groups (1 to 20, from
+    /// `EntitiesService`), or one group for that group's own page. Groups
+    /// the person is not in are left out by the server. Read older pages
+    /// with `before`, only incoming posts with `after`; `removed` is not
+    /// reported for this feed.
+    public func groupFeedPage(
+        groupIds: [String], before: String? = nil,
+        after: String? = nil, perPage: Int = 20
+    ) async -> ApiResponse<SocialFeedPage> {
+        var query = [
+            "scope": "groups",
+            "group_ids": groupIds.joined(separator: ","),
+            "per_page": String(min(max(perPage, 1), 100)),
+        ]
+        if let before { query["before"] = before }
+        if let after { query["after"] = after }
+        return await client.request(RequestOptions(
+            method: .get, path: "/v1/social/feed", query: query, credential: .accessToken
+        ))
+    }
 }

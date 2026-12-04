@@ -195,6 +195,33 @@ final class MediaPostTests: XCTestCase {
         XCTAssertNil(MediaPostAttributes.entityId(MediaPostAttributes.make(caption: "Nap", location: nil)))
     }
 
+    func testAPostForGroupsKeepsItsGroupsAlsoInTheSavedCopy() throws {
+        let base = postJSON(id: "p1", user: "u2").replacingOccurrences(of: #""visibility":"public""#, with: #""visibility":"groups""#)
+        let groups = #","visible_to_group_ids":["c1","c2"]}"#
+        let post = try XCTUnwrap(MediaPost(post: try socialPost(String(base.dropLast()) + groups), currentUserId: "me"))
+        XCTAssertEqual(post.visibility, .groups)
+        XCTAssertEqual(post.groupIds, ["c1", "c2"])
+        let saved = try JSONDecoder().decode(MediaPost.self, from: JSONEncoder().encode(post))
+        XCTAssertEqual(saved.visibility, .groups)
+        XCTAssertEqual(saved.groupIds, ["c1", "c2"])
+        // Any other post has no groups, whatever the server sent with it.
+        let open = try XCTUnwrap(MediaPost(post: try socialPost(String(postJSON(id: "p2").dropLast()) + groups), currentUserId: "me"))
+        XCTAssertEqual(open.visibility, .public)
+        XCTAssertEqual(open.groupIds, [])
+        // A copy saved before groups were kept still reads.
+        let older = #"{"id":"p3","mediaId":"m","authorId":"u","authorName":"Maya","isMine":false}"#
+        let read = try JSONDecoder().decode(MediaPost.self, from: Data(older.utf8))
+        XCTAssertNil(read.visibility)
+        XCTAssertEqual(read.groupIds, [])
+    }
+
+    func testAQueuedUploadCarriesTheGroupsItsPostIsFor() {
+        let attributes = MediaPostAttributes.make(caption: "Lunch", location: nil, groupIds: ["c1", "", "c2"])
+        XCTAssertEqual(MediaPostAttributes.groupIds(attributes), ["c1", "c2"])
+        XCTAssertEqual(MediaPostAttributes.groupIds(MediaPostAttributes.make(caption: "Lunch", location: nil)), [])
+        XCTAssertNil(MediaPostAttributes.make(caption: "Lunch", location: nil)[MediaPostAttributes.groupIds])
+    }
+
     func testTimeAgo() throws {
         let item = try XCTUnwrap(MediaPost(post: socialPost(postJSON(id: "p9")), currentUserId: nil))
         let created = try XCTUnwrap(item.createdAt)

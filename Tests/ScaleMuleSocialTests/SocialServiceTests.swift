@@ -247,6 +247,48 @@ extension SocialServiceTests {
         withExtendedLifetime(app) {}
     }
 
+    func testAPostForGroupsSendsItsGroupsAndReadsTheOnesTheReaderShares() async {
+        let (_, social) = await signedIn()
+        let family = "019c0000-0000-7000-8000-0000000000c1", friends = "019c0000-0000-7000-8000-0000000000c2"
+        let answer = Self.postJSON
+            .replacingOccurrences(of: "\"visibility\": \"public\",", with: """
+            "visibility": "groups", "visible_to_group_ids": ["\(family)"],
+            """)
+        MockURLProtocol.requestHandler = { request in
+            let body = self.bodyJSON(request)
+            XCTAssertEqual(body?["visibility"] as? String, "groups")
+            XCTAssertEqual(body?["visible_to_group_ids"] as? [String], [family, friends])
+            return TestFixtures.envelopedResponse(json: answer)
+        }
+        let post = assertApiSuccess(await social.createPost(
+            content: "Sunday lunch", mediaIds: ["p1"], visibility: .groups, groupIds: [family, friends]
+        ))
+        XCTAssertEqual(post?.visibility, .groups)
+        XCTAssertEqual(post?.visibleToGroupIds, [family])
+
+        // Any other post sends no groups and reads none.
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertNil(self.bodyJSON(request)?["visible_to_group_ids"])
+            return TestFixtures.envelopedResponse(json: Self.postJSON)
+        }
+        let own = assertApiSuccess(await social.createPost(content: "Mine"))
+        XCTAssertNil(own?.visibleToGroupIds)
+    }
+
+    func testTheGroupFeedNamesTheGroupsAndPagesByCursor() async {
+        let (_, social) = await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/social/feed")
+            let q = Dictionary(uniqueKeysWithValues: URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(q, ["scope": "groups", "group_ids": "c1,c2", "before": "oldest", "per_page": "100"])
+            return TestFixtures.envelopedResponse(json: #"{"posts":[\#(Self.postJSON)],"next_cursor":"older","as_of":950}"#)
+        }
+        let page = assertApiSuccess(await social.groupFeedPage(groupIds: ["c1", "c2"], before: "oldest", perPage: 500))
+        XCTAssertEqual(page?.posts.count, 1)
+        XCTAssertEqual(page?.nextCursor, "older")
+        XCTAssertNil(page?.removed, "the group feed does not report removals")
+    }
+
     func testOlderCursorAndUnavailableRemovalsDecode() async {
         let (_, social) = await signedIn()
         MockURLProtocol.requestHandler = { request in
