@@ -46,6 +46,11 @@ public final class SocialService: ServiceModule, @unchecked Sendable {
     /// `location` is the public point the person chose (see
     /// `ScaleMuleLocation`); never put coordinates in `metadata`: Social
     /// removes them there.
+    ///
+    /// `groupIds` makes it a post for groups (shared entities from
+    /// `EntitiesService`, a family circle): give 1 to 20 groups the person
+    /// may post in together with `visibility: .groups`. Only their members
+    /// see it, and its photos and videos stay private to them.
     public func createPost(
         content: String,
         title: String? = nil,
@@ -55,7 +60,8 @@ public final class SocialService: ServiceModule, @unchecked Sendable {
         tags: [String]? = nil,
         metadata: [String: Any]? = nil,
         location: SharedLocation? = nil,
-        entityId: String? = nil
+        entityId: String? = nil,
+        groupIds: [String]? = nil
     ) async -> ApiResponse<SocialPost> {
         var body: [String: Any] = [
             "content": content,
@@ -71,6 +77,7 @@ public final class SocialService: ServiceModule, @unchecked Sendable {
         // Social keeps who made it to itself. The signed-in person must be a
         // member of the entity, and the app must allow entity posts.
         if let entityId { body["entity_id"] = entityId }
+        if let groupIds { body["visible_to_group_ids"] = groupIds }
 
         return await client.request(RequestOptions(
             method: .post,

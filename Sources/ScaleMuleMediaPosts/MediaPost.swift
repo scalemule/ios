@@ -74,6 +74,12 @@ public struct MediaPost: Identifiable, Equatable, Codable, Sendable {
     /// post. `authorId`, `authorName` and `authorAvatarURL` are then the
     /// entity's.
     public let entityId: String?
+    /// Who can see the post. Nil in a copy saved before this was kept.
+    public let visibility: PostVisibility?
+    /// For a post made for groups (a family circle): the groups, as far as
+    /// the signed-in person is in them (all of them on their own post).
+    /// Empty for every other post.
+    public let groupIds: [String]
 
     /// Read a Social post; nil when it has no media.
     ///
@@ -86,6 +92,8 @@ public struct MediaPost: Identifiable, Equatable, Codable, Sendable {
         self.mediaId = mediaId
         authorId = post.userId
         entityId = post.entityId
+        visibility = post.visibility
+        groupIds = post.visibility == .groups ? (post.visibleToGroupIds ?? []) : []
         isMine = post.postedByViewer ?? (post.userId == currentUserId)
         if post.entityId != nil {
             // A shared entity's post (a pet's) carries the entity's whole
@@ -185,6 +193,7 @@ public struct MediaPost: Identifiable, Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, mediaId, authorId, authorName, authorAvatarURL, kind, width, height, caption, duration
         case location, place, likes, likedByMe, createdAt, isMine, comments, authorFollowed, entityId
+        case visibility, groupIds
         case photoId, likesCount, likedAtLoad, latitude, longitude, precision, placeId
     }
 
@@ -225,6 +234,8 @@ public struct MediaPost: Identifiable, Equatable, Codable, Sendable {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         isMine = try c.decode(Bool.self, forKey: .isMine)
         entityId = try c.decodeIfPresent(String.self, forKey: .entityId)
+        visibility = try c.decodeIfPresent(PostVisibility.self, forKey: .visibility)
+        groupIds = try c.decodeIfPresent([String].self, forKey: .groupIds) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -248,5 +259,7 @@ public struct MediaPost: Identifiable, Equatable, Codable, Sendable {
         try c.encodeIfPresent(createdAt, forKey: .createdAt)
         try c.encode(isMine, forKey: .isMine)
         try c.encodeIfPresent(entityId, forKey: .entityId)
+        try c.encodeIfPresent(visibility, forKey: .visibility)
+        if !groupIds.isEmpty { try c.encode(groupIds, forKey: .groupIds) }
     }
 }

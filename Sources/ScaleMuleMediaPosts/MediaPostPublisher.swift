@@ -16,11 +16,18 @@ public enum MediaPostAttributes {
     /// The shared entity (a pet) the post is made for; absent for a person's
     /// own post.
     public static let entityId = "entity_id"
+    /// The groups (a family circle) the post is made for, comma-separated;
+    /// absent for every other post.
+    public static let groupIds = "group_ids"
 
-    public static func make(caption: String, location: SharedLocation?, entityId: String? = nil) -> [String: String] {
+    public static func make(
+        caption: String, location: SharedLocation?, entityId: String? = nil, groupIds: [String] = []
+    ) -> [String: String] {
         var attributes: [String: String] = [:]
         if !caption.isEmpty { attributes[Self.caption] = caption }
         if let entityId, !entityId.isEmpty { attributes[Self.entityId] = entityId }
+        let groups = groupIds.filter { !$0.isEmpty }
+        if !groups.isEmpty { attributes[Self.groupIds] = groups.joined(separator: ",") }
         if let location, let data = try? JSONEncoder().encode(location) {
             attributes[Self.location] = String(decoding: data, as: UTF8.self)
         }
@@ -33,6 +40,11 @@ public enum MediaPostAttributes {
 
     public static func entityId(_ attributes: [String: String]) -> String? {
         attributes[entityId].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The groups the post is made for; empty for every other post.
+    public static func groupIds(_ attributes: [String: String]) -> [String] {
+        (attributes[groupIds] ?? "").split(separator: ",").map(String.init)
     }
 
     /// The chosen location. Attributes without one (or with loose
@@ -98,6 +110,9 @@ public struct MediaPostPublisher: Sendable {
 
     /// Publish a post for media already uploaded. Safe to try again with the
     /// same media: nothing is uploaded here.
+    ///
+    /// With `groupIds` the post is made for those groups only
+    /// (`PostVisibility.groups`), whatever `visibility` says.
     public func publish(
         mediaId: String,
         kind: MediaPost.Kind,
@@ -107,19 +122,21 @@ public struct MediaPostPublisher: Sendable {
         caption: String,
         location: SharedLocation?,
         authorName: String,
-        entityId: String? = nil
+        entityId: String? = nil,
+        groupIds: [String] = []
     ) async -> ApiResponse<MediaPost> {
         let result = await social.createPost(
             content: caption.isEmpty ? (location?.label ?? defaultContent) : caption,
             mediaIds: [mediaId],
-            visibility: visibility,
+            visibility: groupIds.isEmpty ? visibility : .groups,
             tags: tags.isEmpty ? nil : tags,
             metadata: Self.metadata(
                 kind: kind, width: width, height: height, duration: duration,
                 caption: caption, location: location, authorName: entityId == nil ? authorName : nil
             ),
             location: location,
-            entityId: entityId
+            entityId: entityId,
+            groupIds: groupIds.isEmpty ? nil : groupIds
         )
         switch result {
         case .success(let post):
@@ -145,7 +162,8 @@ public struct MediaPostPublisher: Sendable {
             caption: MediaPostAttributes.caption(upload.attributes),
             location: MediaPostAttributes.location(upload.attributes),
             authorName: authorName,
-            entityId: MediaPostAttributes.entityId(upload.attributes)
+            entityId: MediaPostAttributes.entityId(upload.attributes),
+            groupIds: MediaPostAttributes.groupIds(upload.attributes)
         )
     }
     #endif
