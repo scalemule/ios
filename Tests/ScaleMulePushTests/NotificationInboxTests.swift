@@ -119,6 +119,36 @@ final class NotificationInboxHTTPTests: XCTestCase {
         XCTAssertEqual(count.data, 3)
     }
 
+    /// An app keeping several accounts signed in reads each one's count with
+    /// that account's own session. When one of those sessions has expired,
+    /// its 401 must not sign out the account on screen.
+    func testExpiredBackgroundAccountCountKeepsTheAccountOnScreen() async {
+        let (app, _) = createTestClient()
+        let person = AuthUser(id: "on-screen", email: "on-screen@example.com", fullName: "Зоя 山田 👋")
+        await app.setCredentials(CredentialSet(sessionToken: "user-session",
+            sessionExpiresAt: Date().addingTimeInterval(3600)), user: person)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer expired-background-session")
+            return TestFixtures.mockResponse(statusCode: 401,
+                json: #"{"success":false,"error":{"code":"UNAUTHORIZED","message":"Session expired"}}"#)
+        }
+        let service = NotificationInboxService(app: app)
+        let background = await service.unreadCount(session: "expired-background-session")
+        XCTAssertEqual(background.error?.statusCode, 401)
+        let token = await app.sessionManager.sessionToken
+        XCTAssertEqual(token, "user-session")
+        let state = await app.authState.state
+        XCTAssertEqual(state, .authenticated(person))
+
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer user-session")
+            return TestFixtures.mockResponse(statusCode: 200, json: "{\"count\":2}")
+        }
+        let own = await service.unreadCount()
+        XCTAssertEqual(own.data, 2)
+        await app.clearSession()
+    }
+
     func testEarlierPagePreservesCursorTimezoneOffset() async throws {
         let (app, _) = createTestClient()
         let cursor = "2026-11-25T18:00:00+00:00|\(notificationID)"

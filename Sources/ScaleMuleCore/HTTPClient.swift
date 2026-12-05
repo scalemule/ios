@@ -6,6 +6,9 @@ public actor HTTPClient {
     public let sessionManager: SessionManager
     private let workspaceContext: WorkspaceContext
     private let logger: SMLogger
+    /// Called after a 401 ended the SDK's own session, so the app's auth
+    /// state can follow. `ScaleMuleApp` wires it at init.
+    private let onSessionRejected: (@Sendable () async -> Void)?
 
     private var rateLimitedUntil: Date = .distantPast
 
@@ -19,13 +22,8 @@ public actor HTTPClient {
         sessionManager: SessionManager,
         workspaceContext: WorkspaceContext
     ) {
-        self.config = config
-        let urlConfig = URLSessionConfiguration.default
-        urlConfig.timeoutIntervalForRequest = config.timeoutInterval
-        self.session = URLSession(configuration: urlConfig)
-        self.sessionManager = sessionManager
-        self.workspaceContext = workspaceContext
-        self.logger = SMLogger(category: "HTTPClient", debug: config.debug)
+        self.init(config: config, sessionManager: sessionManager, workspaceContext: workspaceContext,
+                  urlSession: nil, onSessionRejected: nil)
     }
 
     /// For testing: inject a custom URLSession.
@@ -35,11 +33,30 @@ public actor HTTPClient {
         workspaceContext: WorkspaceContext,
         urlSession: URLSession
     ) {
+        self.init(config: config, sessionManager: sessionManager, workspaceContext: workspaceContext,
+                  urlSession: urlSession, onSessionRejected: nil)
+    }
+
+    /// `urlSession` nil uses a default session with the configured timeout.
+    init(
+        config: Configuration,
+        sessionManager: SessionManager,
+        workspaceContext: WorkspaceContext,
+        urlSession: URLSession?,
+        onSessionRejected: (@Sendable () async -> Void)?
+    ) {
         self.config = config
-        self.session = urlSession
+        if let urlSession {
+            self.session = urlSession
+        } else {
+            let urlConfig = URLSessionConfiguration.default
+            urlConfig.timeoutIntervalForRequest = config.timeoutInterval
+            self.session = URLSession(configuration: urlConfig)
+        }
         self.sessionManager = sessionManager
         self.workspaceContext = workspaceContext
         self.logger = SMLogger(category: "HTTPClient", debug: config.debug)
+        self.onSessionRejected = onSessionRejected
     }
 
     // MARK: - Public API
@@ -82,13 +99,14 @@ public actor HTTPClient {
 
             // Build request
             let urlRequest: URLRequest
+            let sentSessionToken: String?
             do {
                 if attempt > 0 && options.method == .post {
                     if idempotencyKey == nil {
                         idempotencyKey = UUID().uuidString
                     }
                 }
-                urlRequest = try await buildRequest(options, idempotencyKey: idempotencyKey)
+                (urlRequest, sentSessionToken) = try await buildRequest(options, idempotencyKey: idempotencyKey)
             } catch {
                 return .failure(ApiError(code: .internalError, message: "Failed to build request: \(error.localizedDescription)"))
             }
@@ -170,8 +188,14 @@ public actor HTTPClient {
                 if refreshed {
                     continue
                 }
-                // Session is dead — clear and return error
-                await sessionManager.clear()
+                // The SDK's own session is dead: clear it and tell the app. A
+                // 401 for anything else (another account's token, a caller's
+                // own Authorization header, no credential) says nothing about
+                // the person on screen, and neither does one for a session
+                // that was replaced while this request was in flight.
+                if let sentSessionToken, await sessionManager.clear(ifHolding: sentSessionToken) {
+                    await onSessionRejected?()
+                }
                 return .failure(parseError(data: data, statusCode: statusCode))
             }
 
@@ -241,7 +265,7 @@ public actor HTTPClient {
 
         let urlRequest: URLRequest
         do {
-            urlRequest = try await buildRequest(refreshOptions, idempotencyKey: nil)
+            urlRequest = try await buildRequest(refreshOptions, idempotencyKey: nil).request
         } catch {
             return false
         }
@@ -271,7 +295,13 @@ public actor HTTPClient {
 
     // MARK: - Request Building
 
-    private func buildRequest(_ options: RequestOptions, idempotencyKey: String?) async throws -> URLRequest {
+    /// Also returns the SDK session token that authorizes the request: nil
+    /// for `.none`, when no session is stored, or when the caller supplied
+    /// its own Authorization header.
+    private func buildRequest(
+        _ options: RequestOptions,
+        idempotencyKey: String?
+    ) async throws -> (request: URLRequest, sessionToken: String?) {
         var components = URLComponents(url: config.baseURL.appendingPathComponent(options.path), resolvingAgainstBaseURL: true)!
 
         if let query = options.query {
@@ -306,16 +336,22 @@ public actor HTTPClient {
         }
 
         // Credential strategy
+        let callerAuthorizes = options.headers.keys.contains {
+            $0.caseInsensitiveCompare("Authorization") == .orderedSame
+        }
+        var sessionToken: String?
         switch options.credential {
         case .accessToken:
             let accessTok = await sessionManager.accessToken
             let sessionTok = await sessionManager.sessionToken
             if let token = accessTok ?? sessionTok {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                sessionToken = token
             }
         case .sessionToken:
             if let token = await sessionManager.sessionToken {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                sessionToken = token
             }
         case .sessionBody:
             if let token = await sessionManager.sessionToken {
@@ -323,11 +359,12 @@ public actor HTTPClient {
                 body["session_token"] = token
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONSerialization.data(withJSONObject: body)
-                return request
+                return (request, callerAuthorizes ? nil : token)
             }
         case .none:
             break
         }
+        if callerAuthorizes { sessionToken = nil }
 
         // Body
         if let rawBody = options.rawBody {
@@ -338,7 +375,7 @@ public actor HTTPClient {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
 
-        return request
+        return (request, sessionToken)
     }
 
     // MARK: - Error Parsing
