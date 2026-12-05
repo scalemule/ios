@@ -95,6 +95,17 @@ public actor SessionManager {
         try? keychain.delete(key: Self.credentialKey)
         try? keychain.delete(key: Self.userKey)
     }
+
+    /// Clear only if `token` (a session token or access token) still
+    /// authorizes the stored session. Returns whether it cleared. A 401 for a
+    /// token the person has since replaced, by signing in again or switching
+    /// accounts, must not end the new session.
+    func clear(ifHolding token: String) -> Bool {
+        guard let creds = currentCredentials,
+              creds.sessionToken == token || creds.accessToken == token else { return false }
+        clear()
+        return true
+    }
 }
 
 private struct StoredCredentials: Codable {

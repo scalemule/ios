@@ -13,14 +13,17 @@ public final class ScaleMuleApp: Sendable {
         let keychain = KeychainStorage(service: "com.scalemule.sdk.\(config.apiKey.prefix(8))")
         let sessionManager = SessionManager(keychain: keychain)
         let workspaceContext = WorkspaceContext()
+        let authState = AuthStateManager()
         self.sessionManager = sessionManager
         self.workspaceContext = workspaceContext
+        self.authState = authState
         self.client = HTTPClient(
             config: config,
             sessionManager: sessionManager,
-            workspaceContext: workspaceContext
+            workspaceContext: workspaceContext,
+            urlSession: nil,
+            onSessionRejected: Self.signOutAfterRejection(sessionManager: sessionManager, authState: authState)
         )
-        self.authState = AuthStateManager()
         self.networkMonitor = NetworkMonitor()
     }
 
@@ -30,16 +33,32 @@ public final class ScaleMuleApp: Sendable {
         let keychain = KeychainStorage(service: "com.scalemule.sdk.test")
         let sessionManager = SessionManager(keychain: keychain)
         let workspaceContext = WorkspaceContext()
+        let authState = AuthStateManager()
         self.sessionManager = sessionManager
         self.workspaceContext = workspaceContext
+        self.authState = authState
         self.client = HTTPClient(
             config: config,
             sessionManager: sessionManager,
             workspaceContext: workspaceContext,
-            urlSession: urlSession
+            urlSession: urlSession,
+            onSessionRejected: Self.signOutAfterRejection(sessionManager: sessionManager, authState: authState)
         )
-        self.authState = AuthStateManager()
         self.networkMonitor = NetworkMonitor()
+    }
+
+    /// The client cleared the stored session because the server rejected it:
+    /// observers of `authState` see `.unauthenticated` instead of a signed-in
+    /// screen with no session behind it. A sign-in that finished meanwhile
+    /// keeps its state.
+    private static func signOutAfterRejection(
+        sessionManager: SessionManager,
+        authState: AuthStateManager
+    ) -> @Sendable () async -> Void {
+        {
+            guard await !sessionManager.isAuthenticated else { return }
+            await authState.transition(to: .unauthenticated)
+        }
     }
 
     /// Load session from Keychain and start network monitor.
