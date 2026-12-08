@@ -23,7 +23,14 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private var authorizationAvailable: Bool
     private let lifetime: Duration
 
-    public init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15)) {
+    private let now: @MainActor () -> ContinuousClock.Instant
+
+    public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15)) {
+        self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, now: { .now })
+    }
+
+    init(authorizationAvailable: Bool, lifetime: Duration, now: @escaping @MainActor () -> ContinuousClock.Instant) {
+        self.now = now
         self.authorizationAvailable = authorizationAvailable
         self.lifetime = lifetime
     }
@@ -38,7 +45,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
 
     public func activate(_ ref: FeedPhotoReference?) { current = ref }
     public func image(for ref: FeedPhotoReference) -> UIImage? {
-        guard let frame = frames[ref], ContinuousClock.now < frame.expires else { return nil }
+        guard let frame = frames[ref], now() < frame.expires else { return nil }
         return frame.image
     }
 
@@ -56,7 +63,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         }
         for ref in upcoming {
             // Scrolling can resume after expiry before the timer has run.
-            if let frame = frames[ref], .now >= frame.expires {
+            if let frame = frames[ref], now() >= frame.expires {
                 work.removeValue(forKey: ref)?.cancel()
                 frames[ref] = nil
             }
@@ -67,8 +74,8 @@ public final class AuthorizedFeedPhotos: ObservableObject {
                 async let bytes = load(ref.photoID)
                 guard check else { _ = await bytes; return }
                 guard await authorize(ref) == ref.photoID, !Task.isCancelled else { return }
-                let expires = ContinuousClock.now.advanced(by: lifetime)
-                guard let image = await bytes, !Task.isCancelled, ContinuousClock.now < expires else { return }
+                let expires = now().advanced(by: lifetime)
+                guard let image = await bytes, !Task.isCancelled, now() < expires else { return }
                 frames[ref] = Frame(image: image, expires: expires)
                 try? await Task.sleep(until: expires, clock: .continuous)
                 if !Task.isCancelled { frames[ref] = nil }

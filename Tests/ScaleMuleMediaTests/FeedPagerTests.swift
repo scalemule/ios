@@ -266,8 +266,8 @@ final class FeedPagerTests: XCTestCase {
             preloader.buffer(id, url: clip)
         }
         XCTAssertEqual(preloader.preparingIds, ["b", "c"])
-        // Two serialized preparations each have a readiness deadline and a preroll deadline.
-        let deadline = Date().addingTimeInterval(25)
+        // Two players, each with at most two 5s readiness + 5s native preroll attempts.
+        let deadline = Date().addingTimeInterval(45)
         while preloader.bufferedIds.count < 2, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["b", "c"])
         XCTAssertNotNil(preloader.take("c"))
@@ -281,8 +281,8 @@ final class FeedPagerTests: XCTestCase {
         let preloader = VideoPreloader()
         let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
         preloader.buffer("next", url: clip)
-        // Player readiness and the paused preroll each have a five-second deadline.
-        let deadline = Date().addingTimeInterval(15)
+        // A busy decoder can retry the same player once.
+        let deadline = Date().addingTimeInterval(25)
         while preloader.bufferedIds.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["next"], "an actual AVFoundation preroll completed")
         if #available(iOS 18.0, *) {
@@ -309,7 +309,7 @@ final class FeedPagerTests: XCTestCase {
         let visible = await preloader.acquire("first")
         let first = try XCTUnwrap(visible)
         defer { first.stop(); preloader.clear() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
         while !preloader.bufferedIds.contains("next"), .now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }

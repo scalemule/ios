@@ -699,6 +699,7 @@ public final class VideoPreloader {
         var finished = false
         var claimed = false
         var prerolled = false
+        var prerollAttempts = 0
         var waitingForDecoder = false
         var finishedPreroll = false
     }
@@ -851,9 +852,11 @@ public final class VideoPreloader {
     /// speculative preroll at a time. A visible cell may take any allocated player immediately.
     private func startNextPreroll() {
         guard decoding == nil,
-              let id = orderedIds.first(where: { entries[$0]?.waitingForDecoder == true }),
+              let id = orderedIds.filter({ entries[$0]?.waitingForDecoder == true })
+                .min(by: { (entries[$0]?.prerollAttempts ?? 0) < (entries[$1]?.prerollAttempts ?? 0) }),
               let entry = entries[id], let looping = entry.player else { return }
         entry.waitingForDecoder = false
+        entry.prerollAttempts += 1
         decoding = entry
         decoderTask = Task { [weak self] in
             guard let self else { return }
@@ -870,7 +873,11 @@ public final class VideoPreloader {
                 VideoPosterStore.shared.store(image, for: id)
             }
             entry.prerolled = prepared
-            entry.finishedPreroll = true
+            // A busy decoder may refuse the first paused preroll. Give untouched entries priority,
+            // then allow one retry on the same player while its post is still upcoming.
+            entry.waitingForDecoder = !prepared && entry.prerollAttempts < 2 &&
+                looping.player.status != .failed && looping.player.currentItem?.status != .failed
+            entry.finishedPreroll = !entry.waitingForDecoder
         }
     }
 
