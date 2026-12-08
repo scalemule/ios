@@ -172,7 +172,8 @@ final class FeedPagerTests: XCTestCase {
         defer { PlaybackAnalytics.isEnabled = true }
         MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 404, json: "{}") }
         let (app, _) = createTestClient()
-        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        // Keep natural queue rollover outside this identity assertion.
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-continuous", withExtension: "mov", subdirectory: "Fixtures"))
         let ids = (0..<6).map { _ in UUID().uuidString }
         for id in ids { VideoFileCache.keep(clip, for: id) }
         let updates = VideoUpdates()
@@ -482,7 +483,8 @@ final class FeedPagerTests: XCTestCase {
         defer { PlaybackAnalytics.isEnabled = true }
         MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 404, json: "{}") }
         let (app, _) = createTestClient()
-        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        // Keep natural queue rollover outside this identity assertion.
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-continuous", withExtension: "mov", subdirectory: "Fixtures"))
         let ids = (0..<3).map { _ in UUID().uuidString }
         for id in ids { VideoFileCache.keep(clip, for: id) }
         let host = UIHostingController(rootView: VideoPager(posts: try VideoPager.posts(ids), photos: PhotosService(app: app), videos: VideosService(app: app), maximumZoom: 4, updates: VideoUpdates()).ignoresSafeArea())
