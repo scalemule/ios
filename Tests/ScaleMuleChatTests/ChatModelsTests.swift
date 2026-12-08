@@ -17,6 +17,7 @@ final class ChatModelsTests: XCTestCase {
     private var openAnswer: (HTTPURLResponse, Data)?
     /// When set, the send call waits here, so a test can look at the message while it is being sent.
     private var sendGate: DispatchSemaphore?
+    private var beforeMessagePage: (() -> Void)?
     private var listJSON = "[]"
     private var aroundJSON = "{\"messages\": []}"
     private var reactionStatus = 200
@@ -39,6 +40,7 @@ final class ChatModelsTests: XCTestCase {
             case ("GET", "/v1/chat/conversations"):
                 return TestFixtures.envelopedResponse(json: self.listJSON)
             case ("GET", "/v1/chat/conversations/\(self.c1)/messages"):
+                self.beforeMessagePage?()
                 return TestFixtures.envelopedResponse(json: self.pageJSON)
             case ("POST", "/v1/chat/conversations/\(self.c1)/messages"):
                 self.sendGate?.wait()
@@ -335,6 +337,28 @@ final class ChatModelsTests: XCTestCase {
         await second.catchUp()
         XCTAssertEqual(second.messages.first?.reactions.count, 0)
         XCTAssertTrue(seen.contains { $0.contains("/messages/m1/around") })
+    }
+
+    func testReactionArrivingDuringInitialPageIsAppliedOnce() async {
+        pageJSON = "{\"messages\":[\(messageJSON(id: "m1", from: them, "Hello"))]}"
+        let model = thread(chat())
+        let fetching = expectation(description: "message page requested")
+        let gate = DispatchSemaphore(value: 0)
+        beforeMessagePage = {
+            fetching.fulfill()
+            _ = gate.wait(timeout: .now() + 5)
+        }
+        let loading = Task { await model.start() }
+        await fulfillment(of: [fetching], timeout: 3)
+        let event = liveEvent(channel: "conversation:\(c1)", name: "reaction",
+                              ["message_id": "m1", "user_id": them, "emoji": "⚽", "action": "added"])
+        model.handle(event)
+        model.handle(event)
+        gate.signal()
+        await loading.value
+        defer { model.stop() }
+        XCTAssertEqual(model.messages.first?.reactions.first?.count, 1)
+        XCTAssertEqual(model.messages.first?.reactions.first?.userIds, [ChatID.key(them)])
     }
 
     func testCatchUpFetchesWhatArrivedWhileOffline() async {

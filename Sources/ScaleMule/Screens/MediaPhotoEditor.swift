@@ -11,6 +11,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
     private let profileTitle: String
     private let profileNote: String
     private let allowsTitle: Bool
+    private let savesToDraft: Bool
     private let captionLimit: Int
     private let availableLooks: [PhotoLook]
     private let onRetake: () -> Void
@@ -43,7 +44,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
 
     public init(image: UIImage, isUploading: Binding<Bool> = .constant(false), profileTitle: String? = nil,
                 profileNote: String = "Your profile photo is visible to everyone.", allowsTitle: Bool = false,
-                captionLimit: Int = 150, looks: [PhotoLook] = PhotoLook.allCases, onRetake: @escaping () -> Void,
+                captionLimit: Int = 150, savesToDraft: Bool = false, looks: [PhotoLook] = PhotoLook.allCases, onRetake: @escaping () -> Void,
                 @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() },
                 @ViewBuilder policy: @escaping () -> Policy = { EmptyView() },
                 submit: @escaping (String, String, UIImage) async -> String?) {
@@ -53,6 +54,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
         self.profileNote = profileNote
         self.isProfilePhoto = profileTitle != nil
         self.allowsTitle = allowsTitle
+        self.savesToDraft = savesToDraft
         self.captionLimit = max(0, captionLimit)
         self.availableLooks = [.original] + looks.filter { $0 != .original }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         self.onRetake = onRetake
@@ -103,7 +105,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
                             TextField("Title (optional)", text: $title)
                                 .onChange(of: title) { _, value in title = String(value.prefix(120)) }
                         }
-                        captionField
+                        if captionLimit > 0 { captionField }
                         policy()
                     }
                     bottomControls
@@ -410,7 +412,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
                 onRetake()
                 dismiss()
             }) {
-                Label(isProfilePhoto ? "Cancel" : "Retake", systemImage: isProfilePhoto ? "xmark" : "arrow.counterclockwise")
+                Label(isProfilePhoto || savesToDraft ? "Cancel" : "Retake", systemImage: isProfilePhoto || savesToDraft ? "xmark" : "arrow.counterclockwise")
                     .font(.headline)
                     .foregroundColor(.white)
                     .frame(height: 54)
@@ -425,9 +427,9 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
                     if preparing {
                         ProgressView().tint(style.onAccent)
                     } else {
-                        Image(systemName: isProfilePhoto ? "checkmark" : "paperplane.fill")
+                        Image(systemName: isProfilePhoto || savesToDraft ? "checkmark" : "paperplane.fill")
                     }
-                    Text(isProfilePhoto ? "Save photo" : "Share")
+                    Text(isProfilePhoto ? "Save photo" : (savesToDraft ? "Save changes" : "Share"))
                 }
                 .font(.headline)
                 .foregroundColor(style.onAccent)
@@ -456,7 +458,7 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
                 preparationError = "The crop couldn’t be saved. Please adjust it or reset the crop and try again."
                 return
             }
-            preparing = false
+            defer { preparing = false }
             if let message = await submit(title.trimmingCharacters(in: .whitespacesAndNewlines), text, finished) { preparationError = message }
         }
     }

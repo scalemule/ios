@@ -12,6 +12,7 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
     private let policy: () -> Policy
     private let ownsClipFiles: Bool
     private let allowsTitle: Bool
+    private let savesToDraft: Bool
     private let captionLimit: Int
     private let maxSeconds: Double
     private let availableLooks: [PhotoLook]
@@ -36,7 +37,7 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
         case looks = "Looks"
     }
 
-    public init(edit: VideoEdit, allowsTitle: Bool = false, captionLimit: Int = 150, maxSeconds: Double = 60,
+    public init(edit: VideoEdit, allowsTitle: Bool = false, captionLimit: Int = 150, savesToDraft: Bool = false, maxSeconds: Double = 60,
                 ownsClipFiles: Bool = false, looks: [PhotoLook] = PhotoLook.allCases, onCancel: @escaping () -> Void,
                 @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() },
                 @ViewBuilder policy: @escaping () -> Policy = { EmptyView() },
@@ -44,6 +45,7 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
         _edit = State(initialValue: edit)
         self.ownsClipFiles = ownsClipFiles
         self.allowsTitle = allowsTitle
+        self.savesToDraft = savesToDraft
         self.captionLimit = max(0, captionLimit)
         self.maxSeconds = max(0.5, maxSeconds)
         self.availableLooks = [.original] + looks.filter { $0 != .original }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
@@ -67,17 +69,19 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
                 Spacer()
                 if allowsTitle { TextField("Title (optional)", text: $title).onChange(of: title) { _, value in title = String(value.prefix(120)) }
                 }
-                TextField("Add a caption…", text: $caption, axis: .vertical)
-                    .lineLimit(1...3)
-                    .focused($captionFocused)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .screenMaterial(in: .rect(cornerRadius: 18))
-                    .onChange(of: caption) { _, text in
-                        if text.count > captionLimit { caption = String(text.prefix(captionLimit)) }
-                    }
-                    .padding(.horizontal, 16)
+                if captionLimit > 0 {
+                    TextField("Add a caption…", text: $caption, axis: .vertical)
+                        .lineLimit(1...3)
+                        .focused($captionFocused)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .screenMaterial(in: .rect(cornerRadius: 18))
+                        .onChange(of: caption) { _, text in
+                            if text.count > captionLimit { caption = String(text.prefix(captionLimit)) }
+                        }
+                        .padding(.horizontal, 16)
+                }
                 if !captionFocused {
                     policy().padding(.horizontal, 16)
                     panel
@@ -127,7 +131,7 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
                 }
                 onShare(finished, title.trimmingCharacters(in: .whitespacesAndNewlines), caption.trimmingCharacters(in: .whitespacesAndNewlines))
             } label: {
-                Label("Share", systemImage: "paperplane.fill")
+                Label(savesToDraft ? "Save changes" : "Share", systemImage: savesToDraft ? "checkmark" : "paperplane.fill")
                     .font(.headline)
                     .foregroundColor(style.onAccent)
                     .frame(maxWidth: .infinity)

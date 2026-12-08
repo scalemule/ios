@@ -37,6 +37,8 @@ Import the umbrella product `ScaleMule` in a SwiftUI app. The shared social and 
 
 Create one session per app instance and pass its auth state to your root view. Optional messaging and commerce services initialize on first use. After login, call `session.messaging.activate(userId:blocked:)` for apps using chat. Call `foreground()` when returning to messages and `session.backgroundMessaging()` on background. For push, set the app delegate’s `pushNotifications` to `session.push` and sign out with `session.signOut(pushNotifications: session.push)` so the device binding can be removed while the credentials are valid.
 
+For a multi-step contribution, pass `savesToDraft: true` to the photo or video editor. Set `captionLimit: 0` when the enclosing form collects the description. Save the edited image or export the returned `VideoEdit` with `VideoComposer.export`. The app controls when the completed contribution is published.
+
 Set appearance on the app root or an individual feature. Both of these use the same thread, reaction handling and avatar loader.
 
 ```swift
