@@ -20,6 +20,7 @@ public final class ConnectionRequestsModel: ObservableObject {
     public var count: Int { requests.count }
 
     private var service: ConnectionsService?
+    private var generation = UUID()
     private var working: Set<String> = []
     /// People to leave out (blocked).
     public var hiddenUserIds: Set<String> = [] {
@@ -34,6 +35,8 @@ public final class ConnectionRequestsModel: ObservableObject {
 
     /// Forget everything (sign-out).
     public func reset() {
+        generation = UUID()
+        isLoading = false
         service = nil
         requests = []
         hasLoaded = false
@@ -45,8 +48,11 @@ public final class ConnectionRequestsModel: ObservableObject {
     public func load() async {
         guard let service, !isLoading else { return }
         isLoading = true
-        defer { isLoading = false }
-        switch await service.incoming() {
+        let attachment = generation
+        let result = await service.incoming()
+        guard generation == attachment else { return }
+        isLoading = false
+        switch result {
         case .success(let list):
             requests = list.filter { $0.isPending && !hides($0.fromUserId) }
             hasLoaded = true
@@ -88,8 +94,11 @@ public final class ConnectionRequestsModel: ObservableObject {
     private func answer(_ request: ConnectionRequest, _ call: (ConnectionsService) async -> ApiResponse<ConnectionRequestResult>) async -> Bool {
         guard let service, !working.contains(request.id) else { return false }
         working.insert(request.id)
-        defer { working.remove(request.id) }
-        switch await call(service) {
+        let attachment = generation
+        let result = await call(service)
+        guard generation == attachment else { return false }
+        working.remove(request.id)
+        switch result {
         case .success:
             requests.removeAll { $0.id == request.id }
             errorMessage = nil

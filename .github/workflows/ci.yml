@@ -23,13 +23,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check multi-app revision updates
         run: python3 Tools/test_update_app_pins.py
-      - name: Exercise feed scrolling and player handoff on an iPhone simulator
+      - name: Exercise shared screens, image delivery and player handoff on an iPhone simulator
         run: |
           device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(d["udid"] for key, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True) if ".iOS-" in key for d in devices if d["name"].startswith("iPhone")))')
           xcodebuild -scheme ScaleMule-Package -destination "platform=iOS Simulator,id=$device" \
             -parallel-testing-enabled NO \
             -only-testing:ScaleMuleCommunityMapsTests/MapMediaDeliveryTests \
             -only-testing:ScaleMuleMediaTests/FeedImageDeliveryTests \
+            -only-testing:ScaleMuleSocialScreensTests \
+            -only-testing:ScaleMuleMediaTests/MediaPostViewsTests \
             -only-testing:ScaleMuleMediaTests/FeedPagerTests \
             -only-testing:ScaleMuleMediaTests/AuthorizedFeedPhotosTests \
             -only-testing:ScaleMuleMediaTests/VideoHandoffTests test

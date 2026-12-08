@@ -11,6 +11,10 @@ public final class PhotoImageCache {
     public static let shared = PhotoImageCache()
 
     private let memory = NSCache<NSString, UIImage>()
+    #if os(iOS)
+    /// A separate namespace for unsigned avatars, with HTTP freshness and size-aware decoding.
+    public private(set) lazy var avatars = PublicRenditionCache(allowsTransientImages: true)
+    #endif
     private let folder: URL
 
     /// `memoryBytes` bounds the decoded pictures kept in memory (default
@@ -35,6 +39,9 @@ public final class PhotoImageCache {
     /// Drop every decoded picture from memory (disk copies stay).
     public func clearMemory() {
         memory.removeAllObjects()
+        #if os(iOS)
+        avatars.clearMemory()
+        #endif
     }
 
     /// The cache key for a photo (one picture per photo).

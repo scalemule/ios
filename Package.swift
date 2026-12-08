@@ -61,6 +61,7 @@ let package = Package(
         .target(name: "ScaleMuleCommunityMaps", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleCommunityMaps"),
         .target(name: "ScaleMuleLeaderboard", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleLeaderboard"),
         .target(name: "ScaleMule", dependencies: ["ScaleMuleCommerce", "ScaleMuleRealtime", "ScaleMuleChat", "ScaleMuleConnections", "ScaleMuleCommunityMaps", "ScaleMuleLeaderboard", "ScaleMuleCore", "ScaleMuleAuth", "ScaleMulePermissions", "ScaleMuleWorkspaces", "ScaleMuleEntities", "ScaleMuleSocial", "ScaleMuleStorage", "ScaleMulePhotos", "ScaleMuleVideos", "ScaleMuleCapture", "ScaleMuleMediaEditing", "ScaleMuleMediaQueue", "ScaleMuleLocation", "ScaleMuleFeed", "ScaleMuleSafety", "ScaleMuleHelpDesk", "ScaleMuleProfiles", "ScaleMuleMediaPosts", "ScaleMulePush"], path: "Sources/ScaleMule"),
+        .testTarget(name: "ScaleMuleSocialScreensTests", dependencies: ["ScaleMule", "ScaleMuleTestHelpers"]),
         .testTarget(name: "ScaleMulePushTests", dependencies: ["ScaleMulePush", "ScaleMuleCore", "ScaleMuleTestHelpers"], path: "Tests/ScaleMulePushTests"),
         .testTarget(name: "ScaleMuleCaptureTests", dependencies: ["ScaleMuleCapture"], path: "Tests/ScaleMuleCaptureTests"),
         .target(name: "ScaleMuleTestHelpers", dependencies: ["ScaleMuleCore"], path: "Tests/Helpers"),

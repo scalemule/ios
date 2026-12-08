@@ -6,6 +6,8 @@ import ScaleMuleTestHelpers
 @testable import ScaleMulePhotos
 @testable import ScaleMuleMediaPosts
 #if canImport(UIKit)
+import SwiftUI
+import ScaleMuleVideos
 @testable import ScaleMuleMediaQueue
 #endif
 
@@ -925,6 +927,40 @@ import UIKit
 
 @MainActor
 final class MediaPostViewsTests: XCTestCase {
+    @MainActor
+    func testThumbnailReloadsWhenContentOrSizeChangesWithSamePostID() async throws {
+        let (app, _) = createTestClient()
+        let photos = PhotosService(app: app), videos = VideosService(app: app)
+        let first = try XCTUnwrap(MediaPost(post: socialPost(postJSON(id: "post", media: "first")), currentUserId: "viewer"))
+        let second = try XCTUnwrap(MediaPost(post: socialPost(postJSON(id: "post", media: "second")), currentUserId: "viewer"))
+        var calls: [String] = []
+        var old: CheckedContinuation<UIImage?, Never>?
+        func tile(_ post: MediaPost, _ size: CGFloat) -> MediaThumbnailView {
+            MediaThumbnailView(post: post, photos: photos, videos: videos, maxSide: size) { requested in
+                calls.append("\(requested.mediaId)-\(Int(size))")
+                if requested.mediaId == "first" { return await withCheckedContinuation { old = $0 } }
+                return UIImage(systemName: "photo")
+            }
+        }
+        func waitForCalls(_ count: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while calls.count < count && .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(calls.count, count)
+        }
+        let host = UIHostingController(rootView: tile(first, 40))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { old?.resume(returning: nil); window.isHidden = true }
+        try await waitForCalls(1)
+        host.rootView = tile(second, 40)
+        try await waitForCalls(2)
+        old?.resume(returning: UIImage(systemName: "xmark")); old = nil
+        host.rootView = tile(second, 80)
+        try await waitForCalls(3)
+        XCTAssertEqual(calls, ["first-40", "second-40", "second-80"])
+    }
+
     func testPhotosAreFetchedAtTheirFeedSize() {
         XCTAssertEqual(RemotePhotoView.requestWidth(wide: false), 1080)
         XCTAssertEqual(RemotePhotoView.requestWidth(wide: true), 1600)
@@ -948,7 +984,7 @@ final class MediaPostViewsTests: XCTestCase {
     func testEachProfilePhotoLinkIsCachedOnItsOwn() {
         let link = URL(string: "https://cdn-public.scalemule.com/019b247f-00c7-7443-a366-49435cd11a2b/anonymous/photos/01a2078f-58d2-770c-aa28-1d19d40ec4b1/w256_h256_cover_q85_jpeg.jpeg")!
         let other = URL(string: "https://cdn-public.scalemule.com/019b247f-00c7-7443-a366-49435cd11a2b/anonymous/photos/01a2078f-b686-738a-9998-08ac64e21ac1/w256_h256_cover_q85_jpeg.jpeg")!
-        XCTAssertEqual(ProfileAvatarView.cacheKey(for: link), "01a2078f-58d2-770c-aa28-1d19d40ec4b1-w256_h256_cover_q85_jpeg.jpeg")
+        XCTAssertNotEqual(ProfileAvatarView.cacheKey(for: link), ProfileAvatarView.cacheKey(for: link.appending(queryItems: [URLQueryItem(name: "version", value: "2")])))
         XCTAssertNotEqual(ProfileAvatarView.cacheKey(for: link), ProfileAvatarView.cacheKey(for: other))
         XCTAssertEqual(ProfileAvatarView.initial(of: "élodie"), "É")
         XCTAssertEqual(ProfileAvatarView.initial(of: "мария"), "М")

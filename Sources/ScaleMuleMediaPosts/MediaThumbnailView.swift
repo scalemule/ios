@@ -14,7 +14,12 @@ public struct MediaThumbnailView: View {
     private let maxSide: CGFloat
     private let loader: ((MediaPost) async -> UIImage?)?
 
-    @State private var image: UIImage?
+    private struct Request: Hashable {
+        let postId: String
+        let mediaId: String
+        let video: Bool
+        let maxSide: CGFloat
+    }
 
     /// - Parameters:
     ///   - maxSide: the longer side of the picture kept in memory, in pixels.
@@ -28,31 +33,44 @@ public struct MediaThumbnailView: View {
     }
 
     public var body: some View {
-        Color(white: 0.14)
-            .overlay {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .transition(.opacity)
+        Thumbnail(isVideo: post.isVideo, load: load)
+            .id(Request(postId: post.id, mediaId: post.mediaId, video: post.isVideo, maxSide: maxSide))
+    }
+
+    private struct Thumbnail: View {
+        let isVideo: Bool
+        let load: () async -> UIImage?
+        @State private var image: UIImage?
+
+        var body: some View {
+            Color(white: 0.14)
+                .overlay {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .transition(.opacity)
+                    }
                 }
-            }
-            .clipped()
-            .overlay(alignment: .bottomLeading) {
-                if post.isVideo {
-                    Image(systemName: "play.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                        .shadow(radius: 3)
-                        .padding(6)
+                .clipped()
+                .overlay(alignment: .bottomLeading) {
+                    if isVideo {
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                            .shadow(radius: 3)
+                            .padding(6)
+                    }
                 }
-            }
-            .contentShape(Rectangle())
-            .task(id: post.id) {
-                guard image == nil else { return }
-                image = await load()
-            }
-            .accessibilityLabel(post.isVideo ? "Video" : "Photo")
+                .contentShape(Rectangle())
+                .task {
+                    let result = await load()
+                    guard !Task.isCancelled else { return }
+                    image = result
+                }
+                .accessibilityLabel(isVideo ? "Video" : "Photo")
+        }
+
     }
 
     private func load() async -> UIImage? {

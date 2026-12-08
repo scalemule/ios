@@ -286,11 +286,12 @@ public actor PhotoRenderer {
     }
 
     /// One thumbnail per look, with Enhance and the sliders applied too.
-    public func renderThumbnails(_ edits: PhotoEdits) -> [PhotoLook: UIImage] {
+    public func renderThumbnails(_ edits: PhotoEdits, looks: [PhotoLook] = PhotoLook.allCases) -> [PhotoLook: UIImage] {
         prepare()
         guard let thumbnailBase else { return [:] }
         var thumbnails: [PhotoLook: UIImage] = [:]
-        for look in PhotoLook.allCases {
+        for look in looks {
+            guard !Task.isCancelled else { break }
             var variant = edits
             variant.look = look
             if let cgImage = PhotoLookEngine.render(variant.apply(to: thumbnailBase, enhancement: enhancement)) {

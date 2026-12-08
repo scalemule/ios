@@ -20,10 +20,14 @@ public final class PublicRenditionCache {
     }
 
     private let decoded = NSCache<NSString, Cached>()
+    private let allowsTransientImages: Bool
     private let session: URLSession
     private var transfers = [String: Transfer]()
 
-    public init(configuration: URLSessionConfiguration = .default) {
+    /// Use transient display for public-facing avatars from origins that do not opt into caching.
+    /// Such responses are never saved by this cache.
+    public init(configuration: URLSessionConfiguration = .default, allowsTransientImages: Bool = false) {
+        self.allowsTransientImages = allowsTransientImages
         decoded.totalCostLimit = 96 * 1024 * 1024
         let config = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         config.httpAdditionalHeaders = nil
@@ -34,6 +38,8 @@ public final class PublicRenditionCache {
         config.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 140 << 20, diskPath: "scalemule-public-renditions")
         session = URLSession(configuration: config, delegate: PublicCacheDelegate(), delegateQueue: nil)
     }
+
+    public func clearMemory() { decoded.removeAllObjects() }
 
     public func cached(_ url: URL, longestSide: Int) -> UIImage? {
         let key = cacheKey(url, longestSide) as NSString
@@ -55,17 +61,17 @@ public final class PublicRenditionCache {
             transfers[key] = active
             transfer = active
         } else {
-            let session = session
+            let session = session, allowsTransientImages = allowsTransientImages
             let task = Task.detached(priority: Task.currentPriority) { () -> Cached? in
                 do {
                     let (bytes, response) = try await session.data(from: url)
                     guard !Task.isCancelled, let http = response as? HTTPURLResponse, http.statusCode == 200,
-                          let ttl = PublicCacheDelegate.lifetime(http),
+                          allowsTransientImages || PublicCacheDelegate.lifetime(http) != nil,
                           let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
                     let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                         kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
                         kCGImageSourceThumbnailMaxPixelSize: longestSide]
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { Cached(UIImage(cgImage: $0), until: Date().addingTimeInterval(ttl)) }
+                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { Cached(UIImage(cgImage: $0), until: Date().addingTimeInterval(PublicCacheDelegate.lifetime(http) ?? 0)) }
                 } catch { return nil }
             }
             transfer = Transfer(id: UUID(), task: task, callers: [caller])
@@ -74,7 +80,7 @@ public final class PublicRenditionCache {
         return await withTaskCancellationHandler {
             let result = await transfer.task.value
             if transfers[key]?.id == transfer.id {
-                if let result, let cg = result.image.cgImage {
+                if let result, result.until > Date(), let cg = result.image.cgImage {
                     decoded.setObject(result, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
                 }
                 transfers[key] = nil

@@ -1,12 +1,14 @@
-#if canImport(UIKit)
+#if os(iOS)
 import SwiftUI
 import UIKit
+import CryptoKit
+import ScaleMuleProfiles
 import ScaleMulePhotos
 
 /// A person's round profile photo (`AuthUser.avatarURL`,
 /// `PublicProfile.avatarURL`). The first letter of `name` on `background`
 /// shows while it loads, when there is none, and when it cannot be loaded.
-/// Pictures are kept in memory and on disk (`ProfileAvatarView.cache`).
+/// HTTP freshness governs reuse. Avatars are decoded at their display size.
 public struct ProfileAvatarView: View {
     /// The profile photo link (ScaleMule's public CDN), if the person has one.
     public let url: URL?
@@ -18,7 +20,8 @@ public struct ProfileAvatarView: View {
     private let font: Font?
     private let cache: PhotoImageCache
 
-    @State private var image: UIImage?
+    @Environment(\.displayScale) private var scale
+    @Environment(\.profileAvatarShape) private var shape
 
     /// - Parameters:
     ///   - background: the circle behind the initial (the app's accent).
@@ -45,9 +48,9 @@ public struct ProfileAvatarView: View {
     /// Profile photos in memory (16 MB) and on disk (300 files).
     @MainActor public static let cache = PhotoImageCache(folderName: "scalemule-avatars", memoryBytes: 16 * 1024 * 1024, filesKept: 300)
 
-    /// One picture per link: a new profile photo is a new link.
+    /// Stable file-safe identity for this exact avatar, including origin, tenant and version.
     public static func cacheKey(for url: URL) -> String {
-        url.pathComponents.suffix(2).joined(separator: "-")
+        SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The letter shown without a photo.
@@ -56,45 +59,48 @@ public struct ProfileAvatarView: View {
     }
 
     public var body: some View {
+        let pixels = max(1, Int((size * scale).rounded(.up)))
+        let radius = shape == .circle ? size / 2 : shape == .square ? 0 : size * ProfilePhotoEditorStyle.Shape.cornerFraction
         ZStack {
-            Circle().fill(background)
+            background
             Text(Self.initial(of: name))
                 .font(font ?? .system(size: size * 0.42, weight: .bold))
                 .foregroundColor(foreground)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
+            if let url {
+                AvatarImage(url: url, pixels: pixels, cache: cache)
+                    .id(AvatarRequest(url: url, pixels: pixels, cache: ObjectIdentifier(cache)))
             }
         }
         .frame(width: size, height: size)
-        .task(id: url) { await load() }
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
+}
 
-    private func load() async {
-        guard let url else {
-            image = nil
-            return
+private struct AvatarRequest: Hashable {
+    let url: URL
+    let pixels: Int
+    let cache: ObjectIdentifier
+}
+
+private struct AvatarImage: View {
+    let url: URL
+    let pixels: Int
+    let cache: PhotoImageCache
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let ready = image ?? cache.avatars.cached(url, longestSide: pixels) {
+                Image(uiImage: ready).resizable().scaledToFill()
+            } else {
+                Color.clear
+            }
         }
-        let key = Self.cacheKey(for: url)
-        if let cached = cache.image(for: key) {
-            image = cached
-            return
+        .task {
+            let loaded = await cache.avatars.image(url, longestSide: pixels)
+            guard !Task.isCancelled else { return }
+            image = loaded
         }
-        image = nil
-        if let saved = await cache.saved(for: key) {
-            image = saved
-            return
-        }
-        // Public, unsigned and never changing: a plain download, no key sent.
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let loaded = UIImage(data: data)?.preparingForDisplay(),
-              !Task.isCancelled else { return }
-        cache.store(loaded, data: data, for: key)
-        image = loaded
     }
 }
 #endif
