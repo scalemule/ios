@@ -103,6 +103,7 @@ public final class CaptureController: NSObject, ObservableObject {
     public let maxVideoSeconds: Double
     /// A press shorter than this records nothing.
     public let minClipSeconds: Double
+    private let preparesVideo: Bool
 
     public var clipsDuration: Double { clips.reduce(0) { $0 + $1.duration } }
     public var isTakeFull: Bool { clipsDuration >= maxVideoSeconds - 0.05 }
@@ -130,7 +131,10 @@ public final class CaptureController: NSObject, ObservableObject {
     private var recordingTimer: Task<Void, Never>?
     private var photoCaptureCompletion: ((Result<UIImage, CaptureError>) -> Void)?
 
-    public init(maxVideoSeconds: Double = 60, minClipSeconds: Double = 0.3) {
+    /// Prepare the movie output before reporting the dual-purpose camera ready.
+    /// Photo-only callers keep the photo preset and never attach a microphone.
+    public init(maxVideoSeconds: Double = 60, minClipSeconds: Double = 0.3, preparesVideo: Bool = false) {
+        self.preparesVideo = preparesVideo
         self.maxVideoSeconds = maxVideoSeconds
         self.minClipSeconds = minClipSeconds
         self.lifecycle = CaptureSessionLifecycle(isBackgrounded: UIApplication.shared.applicationState == .background)
@@ -201,6 +205,7 @@ public final class CaptureController: NSObject, ObservableObject {
             isConfigured = true
             publishDevice()
         }
+        if preparesVideo { prepareMovieOutput(audio: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized) }
         if !session.isRunning && !session.isInterrupted { session.startRunning() }
         if !session.isRunning && !session.isInterrupted {
             logger.error("Capture session did not start")
@@ -339,6 +344,7 @@ public final class CaptureController: NSObject, ObservableObject {
             photoCaptureCompletion = { result in continuation.resume(with: result.mapError { $0 as Error }) }
             sessionQueue.async { [weak self] in
                 guard let self else { return }
+                if self.preparesVideo { self.endMovieMode() }
                 let settings = AVCapturePhotoSettings()
                 if let device = self.currentInput?.device, device.hasFlash, self.photoOutput.supportedFlashModes.contains(flash) {
                     settings.flashMode = flash
@@ -437,7 +443,7 @@ public final class CaptureController: NSObject, ObservableObject {
         clips = []
         recordedSeconds = 0
         takeRotation = nil
-        sessionQueue.async { [weak self] in self?.endMovieMode() }
+        if !preparesVideo { sessionQueue.async { [weak self] in self?.endMovieMode() } }
     }
 
     nonisolated private func beginClip(audio: Bool, angle: CGFloat?, mirrored: Bool, maxSeconds: Double) {
@@ -452,18 +458,7 @@ public final class CaptureController: NSObject, ObservableObject {
             }
             return
         }
-        if !inMovieMode {
-            session.beginConfiguration()
-            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
-            if !session.outputs.contains(movieOutput), session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
-            if audio, audioInput == nil, let mic = AVCaptureDevice.default(for: .audio),
-               let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
-                session.addInput(input)
-                audioInput = input
-            }
-            session.commitConfiguration()
-            inMovieMode = true
-        }
+        prepareMovieOutput(audio: audio)
         movieOutput.maxRecordedDuration = CMTime(seconds: max(0.5, maxSeconds), preferredTimescale: 600)
         if let connection = movieOutput.connection(with: .video) {
             if let angle, connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
@@ -471,10 +466,28 @@ public final class CaptureController: NSObject, ObservableObject {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = mirrored
             }
-            if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .auto }
+            if !preparesVideo && connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .auto }
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).mov")
         movieOutput.startRecording(to: url, recordingDelegate: self)
+    }
+
+    nonisolated private func prepareMovieOutput(audio: Bool) {
+        guard !inMovieMode || (audio && audioInput == nil) else { return }
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        if !session.outputs.contains(movieOutput), session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
+        if audio, audioInput == nil, let mic = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+        }
+        if preparesVideo, let video = movieOutput.connection(with: .video), video.isVideoStabilizationSupported,
+           currentInput?.device.activeFormat.isVideoStabilizationModeSupported(.standard) == true {
+            video.preferredVideoStabilizationMode = .standard
+        }
+        session.commitConfiguration()
+        inMovieMode = session.outputs.contains(movieOutput)
     }
 
     /// Back to photo mode, microphone off.
@@ -681,6 +694,12 @@ extension CaptureController: AVCapturePhotoCaptureDelegate {
         Task { @MainActor in
             self.isCapturing = false
             if case .success(let image) = result { self.capturedImage = image }
+            if self.preparesVideo {
+                self.sessionQueue.async { [weak self] in
+                    guard let self, self.lifecycle.shouldRun else { return }
+                    self.prepareMovieOutput(audio: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+                }
+            }
             self.photoCaptureCompletion?(result)
             self.photoCaptureCompletion = nil
         }
@@ -701,9 +720,14 @@ extension CaptureController: AVCaptureFileOutputRecordingDelegate {
         // Reaching the time limit also reports an error, with the file complete.
         let finished = error == nil
             || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false)
-        let seconds = output.recordedDuration.seconds
+        let reportedDuration = output.recordedDuration.seconds
         Task { @MainActor in
             self.recordingTimer?.cancel()
+            // The capture output can reset its timer when recording ends. The
+            // finished movie has its own timescale and authoritative duration.
+            let asset = AVURLAsset(url: outputFileURL)
+            let duration = finished ? try? await asset.load(.duration) : nil
+            let seconds = duration?.seconds ?? reportedDuration
             self.isRecording = false
             if finished, seconds.isFinite, seconds >= self.minClipSeconds {
                 self.clips.append(CaptureClip(url: outputFileURL, duration: seconds))
@@ -712,7 +736,10 @@ extension CaptureController: AVCaptureFileOutputRecordingDelegate {
                 if !finished { self.logger.error("Clip failed: \(error?.localizedDescription ?? "unknown")") }
             }
             self.recordedSeconds = self.clipsDuration
-            if self.clips.isEmpty { self.takeRotation = nil; self.sessionQueue.async { [weak self] in self?.endMovieMode() } }
+            if self.clips.isEmpty {
+                self.takeRotation = nil
+                if !self.preparesVideo { self.sessionQueue.async { [weak self] in self?.endMovieMode() } }
+            }
         }
     }
 }
