@@ -7,20 +7,32 @@ import ScaleMuleTestHelpers
 @available(iOS 17, *)
 @MainActor
 final class SocialScreenTests: XCTestCase {
-    func testTwoChatThemesUseTheSameViewsAndIndependentPalettes() throws {
+    func testTwoChatThemesUseTheSameViewsAndIndependentPalettes() async throws {
         let (app, _) = createTestClient()
         let session = SocialAppSession(app: app)
         session.messaging.activate(userId: "viewer", live: false)
-        defer { session.resetMessaging() }
+        let thread = ChatThreadModel(peerUserId: "peer", myUserId: "viewer", chat: session.messaging.chat, realtime: nil)
+        MockURLProtocol.requestHandler = { request in
+            switch request.url?.lastPathComponent {
+            case "conversations":
+                return TestFixtures.envelopedResponse(json: #"{"id":"match","conversation_type":"direct","created_at":"2026-12-08T10:00:00Z"}"#)
+            case "messages":
+                return TestFixtures.envelopedResponse(json: #"{"messages":[{"id":"hello","sender_id":"peer","content":"See you at the match!","created_at":"2026-12-08T10:00:00Z"}]}"#)
+            case "read-status": return TestFixtures.envelopedResponse(json: #"{"statuses":[]}"#)
+            default: return TestFixtures.envelopedResponse(json: "null")
+            }
+        }
+        await thread.start()
+        defer { thread.stop(); session.resetMessaging(); MockURLProtocol.requestHandler = nil }
+        XCTAssertEqual(thread.messages.first?.content, "See you at the match!")
         let fighter = SocialScreenStyle(accent: .red, avatar: .square, reactions: ["🥊", "🔥"])
         let soccer = SocialScreenStyle(accent: .green, avatar: .circle, reactions: ["⚽", "🥅", "🏆", "⚽"])
         XCTAssertEqual(soccer.reactions, ["⚽", "🥅", "🏆"])
         XCTAssertEqual(fighter.reactions, ["🥊", "🔥"])
         func picture(_ style: SocialScreenStyle) throws -> UIImage {
-            let peer = PublicProfile(id: "peer", name: "Sam", username: nil, avatarURL: nil)
             let view = VStack {
                 ProfileAvatarView(url: nil, name: "Sam", size: 64, background: .white)
-                DirectConversationScreen(peer: peer, session: session.messaging)
+                ChatThreadScreen(model: thread, name: "Sam", notice: .constant(nil))
             }.socialScreenStyle(style).frame(width: 320, height: 420).background(.black)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 1

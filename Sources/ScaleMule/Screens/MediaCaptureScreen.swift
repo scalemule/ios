@@ -16,15 +16,16 @@ public struct MediaCaptureScreen<Policy: View>: View {
     let settings: LocationSettings
     let includesLocation: Bool
     let looks: [PhotoLook]
-    let initialPhoto: UIImage?
-    let initialVideo: VideoEdit?
-    let initialChoices: LocationChoices?
+    let initialPhoto: () -> UIImage?
+    let initialVideo: () -> VideoEdit?
+    let initialChoices: () -> LocationChoices?
     let onQueued: () -> Void
     let policy: () -> Policy
 
     public init(queue: MediaUploadQueue, includesLocation: Bool = false, settings: LocationSettings = .standard,
-                looks: [PhotoLook] = PhotoLook.allCases, initialPhoto: UIImage? = nil, initialVideo: VideoEdit? = nil,
-                initialChoices: LocationChoices? = nil, onQueued: @escaping () -> Void = {},
+                looks: [PhotoLook] = PhotoLook.allCases, initialPhoto: @autoclosure @escaping () -> UIImage? = nil,
+                initialVideo: @autoclosure @escaping () -> VideoEdit? = nil,
+                initialChoices: @autoclosure @escaping () -> LocationChoices? = nil, onQueued: @escaping () -> Void = {},
                 @ViewBuilder policy: @escaping () -> Policy = { EmptyView() }) {
         self.queue = queue
         self.includesLocation = includesLocation
@@ -94,15 +95,15 @@ public struct MediaCaptureScreen<Policy: View>: View {
             }
         }
         .task {
-            if !openedInitialMedia, let sample = initialPhoto {
+            if !openedInitialMedia, let sample = initialPhoto() {
                 openedInitialMedia = true
                 importedImage = sample
                 showPreview = true
                 return
             }
-            if !openedInitialMedia, let initialVideo {
+            if !openedInitialMedia, let initialVideo = initialVideo() {
                 openedInitialMedia = true
-                choices = initialChoices
+                choices = initialChoices()
                 locationSelection = LocationSelection(kind: .city)
                 do {
                     let draft = try await Task.detached { try CaptureMovie.copyForEditing(initialVideo) }.value
