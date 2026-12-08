@@ -630,6 +630,17 @@ call, and a rendition loader. Use `FeedPhotoSurface` to show an approved decoded
 image immediately. Keep purchases and view counts on the visible post's normal
 path. A protected asset needs a viewer-authorized delivery path.
 
+For a scrolling directory of map places, keep its card layout. Give the guide's
+`MapMediaStore.prepareImages` the upcoming public cover IDs at the card's
+`maxPixel`. It warms up to three covers with one speculative request at a time.
+`MapMediaImage` reads that same decoded frame. Pass an empty list when leaving
+the directory.
+
+The iPhone simulator job samples the first frame of three warmed photo pages,
+scrolls six videos, and checks denial, expiry and shared downloads. Apps with
+a custom source also need an end-to-end swipe through that source to test its
+authorization and delivery latency.
+
 To update several apps together, use the full commit of the reviewed SDK release:
 
 ```sh
