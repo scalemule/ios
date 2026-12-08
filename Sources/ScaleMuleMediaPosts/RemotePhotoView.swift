@@ -166,20 +166,8 @@ public struct RemotePhotoView: View {
         .task(id: LoadKey(photoId: photoId, attempt: attempt)) { await load() }
     }
 
-    @ViewBuilder
     private func loaded(_ image: UIImage) -> some View {
-        if case .pan(let hint, let indicatorBottom, let upright) = wideStyle,
-           Self.pans(image, in: size, upright: upright), #available(iOS 18.0, *) {
-            PannedPhoto(image: image, size: size, hint: hint, indicatorBottom: indicatorBottom) { onTap(image) }
-        } else {
-            Image(uiImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size.width, height: size.height)
-                .clipped()
-                .contentShape(Rectangle())
-                .onTapGesture { onTap(image) }
-        }
+        FeedPhotoSurface(image: image, size: size, wideStyle: wideStyle, onTap: onTap)
     }
 
     private struct LoadKey: Hashable {
@@ -208,6 +196,38 @@ public struct RemotePhotoView: View {
             image = loaded
         case .failure:
             if !Task.isCancelled { state = .failed }
+        }
+    }
+}
+
+/// Draw an already decoded, viewer-authorized photo synchronously. Uses the
+/// same crop and pan surface as RemotePhotoView without a second loading task.
+public struct FeedPhotoSurface: View {
+    private let image: UIImage
+    private let size: CGSize
+    private let wideStyle: RemotePhotoView.WideStyle
+    private let onTap: (UIImage) -> Void
+
+    public init(image: UIImage, size: CGSize, wideStyle: RemotePhotoView.WideStyle = .crop,
+                onTap: @escaping (UIImage) -> Void = { _ in }) {
+        self.image = image
+        self.size = size
+        self.wideStyle = wideStyle
+        self.onTap = onTap
+    }
+
+    @ViewBuilder public var body: some View {
+        if case .pan(let hint, let indicatorBottom, let upright) = wideStyle,
+           RemotePhotoView.pans(image, in: size, upright: upright), #available(iOS 18.0, *) {
+            PannedPhoto(image: image, size: size, hint: hint, indicatorBottom: indicatorBottom) { onTap(image) }
+        } else {
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture { onTap(image) }
         }
     }
 }

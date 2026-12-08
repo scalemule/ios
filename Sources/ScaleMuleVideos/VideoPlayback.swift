@@ -497,6 +497,10 @@ public final class VideoPlaybackModel: ObservableObject {
     /// `audioCategory` to choose yourself. Each play is measured for
     /// ScaleMule Video analytics (`PlaybackAnalytics`).
     public func play(audioCategory: AVAudioSession.Category? = nil) {
+        play(audioCategory: audioCategory, preparedBy: nil)
+    }
+
+    public func play(audioCategory: AVAudioSession.Category? = nil, preparedBy preloader: VideoPreloader?) {
         isPaused = false
         appliedAudioCategory = audioCategory ?? Self.audioCategory(muted: isMuted)
         Self.useAudio(muted: isMuted, category: audioCategory)
@@ -510,7 +514,7 @@ public final class VideoPlaybackModel: ObservableObject {
             return
         }
         startTask?.cancel()
-        startTask = Task { await start() }
+        startTask = Task { await start(preloader: preloader ?? .shared) }
     }
 
     /// The audio session for playing with sound or muted.
@@ -614,10 +618,10 @@ public final class VideoPlaybackModel: ObservableObject {
         }
     }
 
-    private func start() async {
+    private func start(preloader: VideoPreloader) async {
         guard !Task.isCancelled else { return }
         // Keep the exact player prepared while the previous post was visible.
-        if let ready = await VideoPreloader.shared.acquire(videoId) {
+        if let ready = await preloader.acquire(videoId) {
             guard !Task.isCancelled else { ready.stop(); return }
             objectWillChange.send()
             looping = ready

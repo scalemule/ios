@@ -604,28 +604,42 @@ await nearby.load()                                   // or .place(id:name:) for
 
 ## Full-screen feeds that scroll smoothly (Feed + Photos + Videos)
 
-`FeedPager` is a TikTok/Reels-style vertical feed built on
-`UICollectionView`: only the cells near the screen exist and are reused,
-so offscreen post views are released as people scroll. Prepare upcoming
-pictures and videos during scrolling; keep a video's poster visible until
-AVPlayerLayer reports its first frame ready:
+Use `MediaPostFeedPager` from `ScaleMuleMediaPosts` for a Social feed or a
+creator's post viewer. Supply the posts, selection and services. The SDK chooses
+photo sizes, decodes upcoming photos, prepares video players and posters,
+and hands them to recycled cells. The feed pauses when the scene backgrounds.
+Pass the screen's visibility when a sheet or tab covers the feed.
 
 ```swift
-let prefetcher = PhotoPrefetcher(photos: photos)        // pictures, 3 at a time
-FeedPager(items: posts, activeID: $activeId, lookahead: 4, loadMoreDistance: 8,
-          onUpcoming: { next in
-              prefetcher.prefetch(next.filter(\.isPhoto).map(\.mediaId), width: screenWidth)
-              VideoPreloader.shared.preload(next.filter(\.isVideo).map(\.mediaId), videos: videos)
-          },
-          onActiveChanged: { post in
-              VideoPreloader.shared.activate(post?.isVideo == true ? post?.mediaId : nil)
-          },
-          onNearEnd: { Task { await loadMore() } },
-          onRefresh: { await reload() }) { post, isActive in
-    PostView(post: post, isActive: isActive)              // play only while isActive
-        .environmentObject(app)                           // cells live in UIKit
-}
+MediaPostFeedPager(items: feed.items, activeID: $activeId, photos: photos, videos: videos,
+                   isVisible: showingFeed, onNearEnd: { Task { await feed.loadMore() } },
+                   onRefresh: { await feed.refresh() })
 ```
+
+For product-specific controls, use the trailing content closure, draw
+`MediaPostSurface` and overlay the app's actions. The same preparation policy
+runs for both forms. Keep ranking, audience rules, permissions and purchase
+decisions with the app's source. For example, a YouSnaps membership controls
+whether a fan can view a creator's post.
+
+For a different post schema use `MediaFeedPager`. Supply the source's
+`activate`, `prepare` and `cancel` operations. A source that requires viewer
+approval for an anonymous public rendition can use one `AuthorizedFeedPhotos`
+per viewer and screen. Pass the post and exact photo ID, a read-only approval
+call, and a rendition loader. Use `FeedPhotoSurface` to show an approved decoded
+image immediately. Keep purchases and view counts on the visible post's normal
+path. A protected asset needs a viewer-authorized delivery path.
+
+To update several apps together, use the full commit of the reviewed SDK release:
+
+```sh
+python3 Tools/update-app-pins.py --revision "$SDK_REVISION" "$APP_ONE.xcodeproj" "$APP_TWO.xcodeproj"
+```
+
+Run the same command with `--check` to detect drift in CI. Resolve dependencies
+and run the app's simulator tests in each project; commit Xcode's package lock
+if the project tracks it. Native SDK changes reach installed apps through a
+new signed app build.
 
 - `PhotoImageCache` keeps decoded pictures within a byte budget, decodes
   them off the main thread and drops them on a memory warning (disk copies
@@ -634,7 +648,7 @@ FeedPager(items: posts, activeID: $activeId, lookahead: 4, loadMoreDistance: 8,
   screen up to four times larger; it follows their fingers and springs back
   when they let go. The post is only drawn larger (the same picture, the
   same playing video: nothing is loaded, decoded or laid out again), the
-  feed holds still meanwhile, and a pager left at the default of 1 has no
+  feed holds still meanwhile, and a pager configured with a maximum of 1 has no
   pinch recognizer at all. The whole post is enlarged, so hide what lies
   over the picture while `@Environment(\.feedPostIsZoomed)` is true
   (`RemoteVideoView` and wide photos do this for their own buttons).
@@ -652,10 +666,9 @@ FeedPager(items: posts, activeID: $activeId, lookahead: 4, loadMoreDistance: 8,
   one-second forward buffer and runs AVFoundation preroll once ready. It
   also caches decoded posters. `bufferedIds` contains completed prerolls;
   `preparingIds` contains pending preparation, not a promise of downloaded data.
-- Call `activate` synchronously from `onActiveChanged`, before `onUpcoming`
-  prunes the old window. `VideoPlaybackModel` takes ownership of that same
+- The standard pager activates the selected media before pruning the old window. `VideoPlaybackModel` takes ownership of that same
   player, including when its preparation is still in flight. Backgrounding
-  the feed should call `clear()`; memory warnings also release speculative work.
+  the feed clears its preparation; memory warnings also release speculative work.
 - On iOS 18 and later, completed prerolls also retain the decoder's first frame
   as the cover, without starting playback or opening a second decoder. Cells
   already mounted off screen receive that image before activation. Taking the
@@ -749,28 +762,14 @@ deleted.onRestored = { feed.showRestored($0) }                          // back 
 await deleted.load()                                                    // deleted.items: post, restorableUntil, daysLeft()
 await deleted.restore(item)                                             // gone at once; back with deleted.errorMessage if refused
 
-// 5. Draw it: FeedPager (cells reused, next posts preloaded) and the media views.
-FeedPager(items: feed.items, activeID: $activeId,
-          onUpcoming: { next in
-              prefetcher.prefetch(next.filter(\.isPhoto).map { (id: $0.mediaId, width: RemotePhotoView.requestWidth(wide: $0.isLandscape)) })
-              VideoPreloader.shared.preload(next.filter(\.isVideo).map(\.mediaId), videos: videos)
-          },
-          onActiveChanged: { post in
-              VideoPreloader.shared.activate(post?.isVideo == true ? post?.mediaId : nil)
-          },
-          onNearEnd: { Task { await feed.loadMore() } },
-          onRefresh: { await feed.refresh() }) { post, isActive in
-    ZStack {
-        if post.isVideo {
-            RemoteVideoView(post: post, size: screen, isActive: isActive, videos: videos, topInset: safeTop)
-        } else {
-            RemotePhotoView(photoId: post.mediaId, size: screen, wide: post.isLandscape, photos: photos,
-                            wideStyle: .pan(hint: "Swipe sideways")) { image in open(image) }
+// 5. Draw the media, then apply the product's controls.
+MediaPostFeedPager(items: feed.items, activeID: $activeId, photos: photos, videos: videos,
+                   onNearEnd: { Task { await feed.loadMore() } },
+                   onRefresh: { await feed.refresh() }) { post, active in
+    MediaPostSurface(post: post, isActive: active, photos: photos, videos: videos)
+        .overlay(alignment: .topLeading) {
+            ProfileAvatarView(url: avatarURL, name: post.authorName, background: .mint, foreground: .black)
         }
-        // Your overlay: post.authorName, post.caption, post.place, post.timeAgo(),
-        // post.distanceString(from: here), feed.likeCount(post) ...
-        ProfileAvatarView(url: avatarURL, name: post.authorName, background: .mint, foreground: .black)
-    }
 }
 
 // 6. Profiles (ScaleMuleProfiles): authors' names and photos, cached.
