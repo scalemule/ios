@@ -865,12 +865,12 @@ public final class VideoPreloader {
             guard !Task.isCancelled, self.entries[id] === entry else { return }
             let prepared = await looping.prepareStart()
             guard !Task.isCancelled, self.entries[id] === entry else { return }
-            entry.prerolled = prepared
-            entry.finishedPreroll = true
             if prepared, let image = await VideoFrameHold.image(from: looping.player),
                !Task.isCancelled, self.entries[id] === entry {
                 VideoPosterStore.shared.store(image, for: id)
             }
+            entry.prerolled = prepared
+            entry.finishedPreroll = true
         }
     }
 
