@@ -266,7 +266,8 @@ final class FeedPagerTests: XCTestCase {
             preloader.buffer(id, url: clip)
         }
         XCTAssertEqual(preloader.preparingIds, ["b", "c"])
-        let deadline = Date().addingTimeInterval(6)
+        // Player readiness and the paused preroll each have a five-second deadline.
+        let deadline = Date().addingTimeInterval(15)
         while preloader.bufferedIds.count < 2, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["b", "c"])
         XCTAssertNotNil(preloader.take("c"))
@@ -280,7 +281,8 @@ final class FeedPagerTests: XCTestCase {
         let preloader = VideoPreloader()
         let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
         preloader.buffer("next", url: clip)
-        let deadline = Date().addingTimeInterval(6)
+        // Player readiness and the paused preroll each have a five-second deadline.
+        let deadline = Date().addingTimeInterval(15)
         while preloader.bufferedIds.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["next"], "an actual AVFoundation preroll completed")
         if #available(iOS 18.0, *) {
