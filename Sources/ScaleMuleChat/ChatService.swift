@@ -64,6 +64,12 @@ public struct ChatService: ServiceModule {
         return await client.request(RequestOptions(method: .get, path: "/v1/chat/conversations/\(conversationId)/messages", query: query, credential: .accessToken))
     }
 
+    /// The target and up to 50 messages on each side, including current reaction membership.
+    func messages(around target: String, in conversation: String, limit: Int) async -> ApiResponse<ChatMessagesPage> {
+        await client.request(RequestOptions(method: .get, path: "/v1/chat/conversations/\(conversation)/messages/\(target)/around",
+                                            query: ["limit": String(min(50, max(1, limit)))], credential: .accessToken))
+    }
+
     /// Send a text message. Not repeated by itself after a network error (it
     /// would arrive twice): the caller offers "try again".
     public func send(conversationId: String, text: String) async -> ApiResponse<ChatMessage> {
@@ -85,8 +91,11 @@ public struct ChatService: ServiceModule {
     }
 
     public func removeReaction(messageId: String, emoji: String) async -> ApiResponse<EmptyResponse> {
-        let encoded = emoji.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? emoji
-        return await client.requestVoid(RequestOptions(method: .delete, path: "/v1/chat/messages/\(messageId)/reactions/\(encoded)", credential: .accessToken))
+        guard !emoji.isEmpty, !emoji.contains("/"), emoji != ".", emoji != ".." else {
+            return .failure(ApiError(code: .validationError, message: "Choose a valid reaction."))
+        }
+        // The shared HTTP client percent-encodes the path exactly once.
+        return await client.requestVoid(RequestOptions(method: .delete, path: "/v1/chat/messages/\(messageId)/reactions/\(emoji)", credential: .accessToken))
     }
 
     public func report(messageId: String, reason: ChatReportReason, description: String? = nil) async -> ApiResponse<EmptyResponse> {

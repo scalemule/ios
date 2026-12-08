@@ -132,19 +132,20 @@ private struct ProfilePhotoFlow: ViewModifier {
 }
 
 /// The system photo picker, one image.
-struct ProfilePhotoLibraryPicker: UIViewControllerRepresentable {
+public struct ProfilePhotoLibraryPicker: UIViewControllerRepresentable {
+    public init(onSelect: @escaping (NSItemProvider?) -> Void) { self.onSelect = onSelect }
     let onSelect: (NSItemProvider?) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    func makeCoordinator() -> Coordinator {
+    public func makeCoordinator() -> Coordinator {
         Coordinator { provider in
             onSelect(provider)
             dismiss()
         }
     }
 
-    func makeUIViewController(context: Context) -> PHPickerViewController {
-        var configuration = PHPickerConfiguration()
+    public func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
         configuration.filter = .images
         configuration.selectionLimit = 1
         configuration.preferredAssetRepresentationMode = .current
@@ -153,12 +154,12 @@ struct ProfilePhotoLibraryPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+    public func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
 
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+    public final class Coordinator: NSObject, PHPickerViewControllerDelegate {
         let completion: (NSItemProvider?) -> Void
         init(completion: @escaping (NSItemProvider?) -> Void) { self.completion = completion }
-        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             completion(results.first?.itemProvider)
         }
     }
@@ -166,18 +167,19 @@ struct ProfilePhotoLibraryPicker: UIViewControllerRepresentable {
 
 /// The system camera, front lens first: most profile photos are of the
 /// person holding the phone.
-struct ProfilePhotoCameraPicker: UIViewControllerRepresentable {
+public struct ProfilePhotoCameraPicker: UIViewControllerRepresentable {
+    public init(onCapture: @escaping (UIImage?) -> Void) { self.onCapture = onCapture }
     let onCapture: (UIImage?) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    func makeCoordinator() -> Coordinator {
+    public func makeCoordinator() -> Coordinator {
         Coordinator { image in
             onCapture(image)
             dismiss()
         }
     }
 
-    func makeUIViewController(context: Context) -> UIImagePickerController {
+    public func makeUIViewController(context: Context) -> UIImagePickerController {
         let camera = UIImagePickerController()
         camera.sourceType = .camera
         camera.cameraCaptureMode = .photo
@@ -187,15 +189,15 @@ struct ProfilePhotoCameraPicker: UIViewControllerRepresentable {
         return camera
     }
 
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+    public func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
 
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    public final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         let completion: (UIImage?) -> Void
         init(completion: @escaping (UIImage?) -> Void) { self.completion = completion }
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        public func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             completion(info[.originalImage] as? UIImage)
         }
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { completion(nil) }
+        public func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { completion(nil) }
     }
 }
 #endif

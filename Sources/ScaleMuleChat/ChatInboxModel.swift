@@ -31,12 +31,14 @@ public final class ChatInboxModel: ObservableObject {
     private var myUserId: String?
     private var events: RealtimeSubscription?
     private var reconnects: AnyCancellable?
+    private var generation = UUID()
     private var loading: Task<Void, Never>?
 
     public init() {}
 
     /// Connect the model to the signed-in person. Call again after sign-in.
     public func attach(chat: ChatService, realtime: RealtimeClient?, myUserId: String) {
+        if let previous = self.myUserId, !ChatID.same(previous, myUserId) { reset() }
         self.chat = chat
         self.myUserId = myUserId
         events?.cancel()
@@ -52,11 +54,14 @@ public final class ChatInboxModel: ObservableObject {
         events?.cancel()
         events = nil
         reconnects = nil
+        generation = UUID()
         loading?.cancel()
         loading = nil
         chat = nil
         myUserId = nil
         all = []
+        isLoading = false
+        blockedUserIds = []
         openConversationId = nil
         hasLoaded = false
         errorMessage = nil
@@ -65,17 +70,21 @@ public final class ChatInboxModel: ObservableObject {
 
     public func load() async {
         if let loading { return await loading.value }
+        let attachment = generation
         let task = Task { await fetch() }
         loading = task
         await task.value
-        loading = nil
+        if attachment == generation { loading = nil }
     }
 
     private func fetch() async {
         guard let chat else { return }
         isLoading = true
-        defer { isLoading = false }
-        switch await chat.conversations(perPage: 100, type: "direct") {
+        let attachment = generation
+        let result = await chat.conversations(perPage: 100, type: "direct")
+        guard attachment == generation, !Task.isCancelled else { return }
+        isLoading = false
+        switch result {
         case .success(let list):
             all = list
             hasLoaded = true

@@ -41,10 +41,24 @@ public final class ChatThreadModel: ObservableObject {
     private weak var inbox: ChatInboxModel?
     private let now: () -> Date
 
+    private struct ReactionKey: Hashable {
+        let message: String
+        let emoji: String
+        let user: String
+    }
+    private struct ReactionChange {
+        let key: ReactionKey
+        let added: Bool
+    }
+    private var pendingReactions = Set<ReactionKey>()
+    private var eventDates = [ReactionKey: Date]()
+    private var loadingReactionPages = [UUID: [ReactionChange]]()
+    private var isCatchingUp = false
     private var channel: RealtimeSubscription?
     private var events: RealtimeSubscription?
     private var reconnects: AnyCancellable?
     private var isOnScreen = false
+    private var visibilityGeneration = 0
     /// The oldest and newest message ids the server has given, deleted ones
     /// included: paging continues from these.
     private var oldestId: String?
@@ -75,24 +89,35 @@ public final class ChatThreadModel: ObservableObject {
 
     public func start() async {
         isOnScreen = true
-        guard !hasLoaded, !isLoading else {
+        guard !isLoading else { return }
+        guard !hasLoaded else {
             listen()
-            await markRead()
+            await catchUp()
             return
         }
+        let generation = visibilityGeneration
         isLoading = true
-        defer { isLoading = false }
-        guard await findConversation(), let id = conversation?.id else { return }
+        defer { if generation == visibilityGeneration { isLoading = false } }
+        guard await findConversation(), generation == visibilityGeneration, isOnScreen,
+              let id = conversation?.id else { return }
         listen()
-        switch await chat.messages(conversationId: id) {
+        let reactions = beginReactionPage()
+        let initial = await chat.messages(conversationId: id)
+        guard generation == visibilityGeneration, isOnScreen else {
+            loadingReactionPages.removeValue(forKey: reactions)
+            return
+        }
+        switch initial {
         case .success(let page):
             merge(page.messages.reversed())
             oldestId = page.messages.last?.id
             newestId = page.messages.first?.id
             hasOlder = page.hasMore
+            finishReactionPage(reactions)
             hasLoaded = true
             errorMessage = nil
         case .failure(let error):
+            loadingReactionPages.removeValue(forKey: reactions)
             errorMessage = error.userFacingMessage
             return
         }
@@ -103,7 +128,9 @@ public final class ChatThreadModel: ObservableObject {
     }
 
     public func stop() {
+        visibilityGeneration += 1
         isOnScreen = false
+        isLoading = false
         if inbox?.openConversationId == conversation?.id { inbox?.openConversationId = nil }
         channel?.cancel()
         channel = nil
@@ -161,7 +188,7 @@ public final class ChatThreadModel: ObservableObject {
     }
 
     private func listen() {
-        guard let id = conversation?.id else { return }
+        guard isOnScreen, let id = conversation?.id else { return }
         inbox?.openConversationId = id
         guard let realtime, events == nil else { return }
         channel = realtime.subscribe("conversation:\(id)")
@@ -199,7 +226,8 @@ public final class ChatThreadModel: ObservableObject {
     public func loadOlder() async {
         guard hasOlder, !isLoadingOlder, let id = conversation?.id, let oldest = oldestId else { return }
         isLoadingOlder = true
-        defer { isLoadingOlder = false }
+        let reactions = beginReactionPage()
+        defer { finishReactionPage(reactions); isLoadingOlder = false }
         switch await chat.messages(conversationId: id, before: oldest) {
         case .success(let page):
             let known = Set(messages.map(\.id))
@@ -213,18 +241,26 @@ public final class ChatThreadModel: ObservableObject {
 
     /// What arrived while the connection was down.
     func catchUp() async {
-        guard hasLoaded, let id = conversation?.id else { return }
+        guard isOnScreen, hasLoaded, !isCatchingUp, let id = conversation?.id else { return }
+        isCatchingUp = true
+        defer { isCatchingUp = false }
+        await refreshLoadedReactions(in: id)
+        guard isOnScreen, hasLoaded else { return }
         guard var cursor = newestId else {
+            let reactions = beginReactionPage()
             if case .success(let page) = await chat.messages(conversationId: id) {
                 merge(page.messages.reversed())
                 oldestId = oldestId ?? page.messages.last?.id
                 newestId = page.messages.first?.id
             }
+            finishReactionPage(reactions)
             await markRead()
             return
         }
         // `after` pages run oldest first; a long absence takes a few pages.
         for _ in 0..<5 {
+            let reactions = beginReactionPage()
+            defer { finishReactionPage(reactions) }
             guard case .success(let page) = await chat.messages(conversationId: id, limit: 100, after: cursor), let last = page.messages.last else { break }
             merge(page.messages)
             cursor = last.id
@@ -259,6 +295,103 @@ public final class ChatThreadModel: ObservableObject {
         // Keep what is still being sent below what has arrived.
         let firstUnsent = messages.firstIndex { $0.delivery != .sent } ?? messages.endIndex
         messages.insert(message, at: firstUnsent)
+    }
+
+    // MARK: - Reactions
+
+    public func hasMyReaction(_ reaction: ChatReaction) -> Bool {
+        reaction.userIds.contains { ChatID.same($0, myUserId) }
+    }
+
+    /// The live echo and the HTTP acknowledgement may arrive in either order.
+    /// Only confirmed membership changes affect counts.
+    public func toggleReaction(_ rawEmoji: String, on messageId: String) async {
+        let trimmed = rawEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emoji = trimmed.hasPrefix(":") && trimmed.hasSuffix(":") ? trimmed.lowercased() : trimmed
+        guard !emoji.isEmpty, !cannotMessage, !needsConnection,
+              let message = messages.first(where: { $0.id == messageId && $0.delivery == .sent }) else { return }
+        let key = ReactionKey(message: messageId, emoji: emoji, user: ChatID.key(myUserId))
+        guard pendingReactions.insert(key).inserted else { return }
+        defer { pendingReactions.remove(key) }
+        let added = !message.reactions.contains { $0.emoji == emoji && hasMyReaction($0) }
+        let previousEvent = eventDates[key]
+        let result = added ? await chat.react(messageId: messageId, emoji: emoji)
+                           : await chat.removeReaction(messageId: messageId, emoji: emoji)
+        switch result {
+        case .success:
+            if eventDates[key] == previousEvent { applyReaction(ReactionChange(key: key, added: added)) }
+        case .failure(let error):
+            errorMessage = error.userFacingMessage
+        }
+    }
+
+    /// Each outstanding page retains live updates until its server snapshot has been installed.
+    private func beginReactionPage() -> UUID {
+        let token = UUID()
+        loadingReactionPages[token] = []
+        return token
+    }
+
+    private func finishReactionPage(_ token: UUID) {
+        for change in loadingReactionPages.removeValue(forKey: token) ?? [] { updateMessageReaction(change) }
+    }
+
+    private func applyReaction(_ change: ReactionChange) {
+        for token in loadingReactionPages.keys { loadingReactionPages[token]?.append(change) }
+        updateMessageReaction(change)
+    }
+
+    private func updateMessageReaction(_ change: ReactionChange) {
+        let key = change.key
+        guard let index = messages.firstIndex(where: { $0.id == key.message }) else { return }
+        var reactions = messages[index].reactions
+        if let i = reactions.firstIndex(where: { $0.emoji == key.emoji }) {
+            let present = reactions[i].userIds.contains { ChatID.same($0, key.user) }
+            guard present != change.added else { return }
+            if change.added {
+                reactions[i].userIds.append(key.user)
+                reactions[i].count += 1
+            } else {
+                reactions[i].userIds.removeAll { ChatID.same($0, key.user) }
+                reactions[i].count -= 1
+                if reactions[i].count <= 0 { reactions.remove(at: i) }
+            }
+        } else if change.added {
+            reactions.append(ChatReaction(emoji: key.emoji, count: 1, userIds: [key.user]))
+        } else { return }
+        messages[index].reactions = reactions
+    }
+
+    /// Catch reactions on older, already displayed messages without replaying the whole conversation.
+    private func refreshLoadedReactions(in conversation: String) async {
+        let loaded = messages.filter { $0.delivery == .sent }.map(\.id)
+        for start in stride(from: 0, to: loaded.count, by: 99) {
+            guard isOnScreen, !Task.isCancelled else { return }
+            let end = min(start + 99, loaded.count)
+            let anchor = loaded[(start + end) / 2]
+            let reactions = beginReactionPage()
+            defer { finishReactionPage(reactions) }
+            let result = await chat.messages(around: anchor, in: conversation, limit: (end - start + 1) / 2)
+            guard isOnScreen else { return }
+            if case .failure(let error) = result, error.statusCode == 401 || error.statusCode == 403 {
+                // Membership changed while the app was offline.
+                messages = []
+                oldestId = nil
+                newestId = nil
+                hasOlder = false
+                hasLoaded = false
+                cannotMessage = true
+                errorMessage = error.userFacingMessage
+                return
+            }
+            guard case .success(let page) = result else { return }
+            let fresh = Dictionary(page.messages.map { ($0.id, $0.reactions) }, uniquingKeysWith: { _, last in last })
+            for i in messages.indices {
+                if let reactions = fresh[messages[i].id], reactions != messages[i].reactions {
+                    messages[i].reactions = reactions
+                }
+            }
+        }
     }
 
     // MARK: - Writing
@@ -397,12 +530,15 @@ public final class ChatThreadModel: ObservableObject {
         let id: String?
         let lastReadAt: String?
         let content: String?
+        let emoji: String?
+        let action: String?
+        let timestamp: String?
         let newContent: String?
         let plainText: String?
         let newPlainText: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, content
+            case id, content, emoji, action, timestamp
             case conversationId = "conversation_id"
             case userId = "user_id"
             case messageId = "message_id"
@@ -428,6 +564,16 @@ public final class ChatThreadModel: ObservableObject {
                 setOtherTyping(false)
                 Task { await markRead() }
             }
+        case "reaction":
+            guard let message = fields.messageId, let emoji = fields.emoji, let user = fields.userId,
+                  let action = fields.action, ["added", "removed"].contains(action),
+                  !loadingReactionPages.isEmpty || messages.contains(where: { $0.id == message }) else { return }
+            let key = ReactionKey(message: message, emoji: emoji, user: ChatID.key(user))
+            if let date = fields.timestamp.flatMap(ChatDate.parse) {
+                if let previous = eventDates[key], previous > date { return }
+                eventDates[key] = date
+            }
+            applyReaction(ReactionChange(key: key, added: action == "added"))
         case "message_deleted":
             guard let messageId = fields.messageId ?? fields.id else { return }
             messages.removeAll { $0.id == messageId }

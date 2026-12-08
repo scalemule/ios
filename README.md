@@ -22,6 +22,37 @@ dependencies: [
 
 Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemule/ios`.
 
+## Shared iPhone screens
+
+Import the umbrella product `ScaleMule` in a SwiftUI app. The shared social and capture screens require iOS 17. Camera controls adopt native glass on iOS 26. The transport and media products retain their existing deployment targets.
+
+| Feature | SDK entry point | What the app supplies |
+|---|---|---|
+| Sign-in and account changes | `SocialAppSession.start`, `SignInButtons` | Apple and Ledvery sign-in callbacks, branding, sign-up destinations |
+| Messaging | `ChatInboxScreen`, `DirectConversationScreen`, `ChatThreadScreen` | Profile navigation, app connection policy, optional reaction palette |
+| Public avatars and profile photos | `ProfileAvatarView`, `ProfilePhotoButton` | Current account and profile service, optional custom camera |
+| Comments and post menus | `PostCommentsScreen`, `PostActionRail`, `PostManagementButtons` | Current viewer, authorized actions, reporting, share destination, optional gifts |
+| Photo and video publishing | `MediaCaptureScreen`, `MediaPhotoEditor`, `MediaVideoEditor`, `CaptureViewfinder` | Upload queue or publish callback, audience rules, optional location and filters |
+| Notifications | `NotificationSettingsScreen`, `SocialAppSession.push` | App push entitlement, APNs registration, notification routes |
+
+Create one session per app instance and pass its auth state to your root view. Optional messaging and commerce services initialize on first use. After login, call `session.messaging.activate(userId:blocked:)` for apps using chat. Call `foreground()` when returning to messages and `session.backgroundMessaging()` on background. For push, set the app delegate’s `pushNotifications` to `session.push` and sign out with `session.signOut(pushNotifications: session.push)` so the device binding can be removed while the credentials are valid.
+
+For a multi-step contribution, pass `savesToDraft: true` to the photo or video editor. Set `captionLimit: 0` when the enclosing form collects the description. Save the edited image or export the returned `VideoEdit` with `VideoComposer.export`. The app controls when the completed contribution is published.
+
+Set appearance on the app root or an individual feature. Both of these use the same thread, reaction handling and avatar loader.
+
+```swift
+DirectConversationScreen(peer: fighter, session: session.messaging)
+    .socialScreenStyle(SocialScreenStyle(accent: .orange, avatar: .square, reactions: ["🥊", "🔥"]))
+
+DirectConversationScreen(peer: player, session: session.messaging)
+    .socialScreenStyle(SocialScreenStyle(accent: .green, avatar: .circle, reactions: ["⚽", "🥅", "🏆"]))
+```
+
+`MediaCaptureScreen(queue: queue)` offers capture, library import, editing and queued publishing. For a custom publishing flow, present the same editors with a `policy` view and your own submission callback. Supply `looks` to change the available filters. `ProfilePhotoButton(photos: photos, profilePhotos: service, currentUser: { viewer })` offers the camera, library, crop, filters and removal. Key the control by viewer ID when switching accounts.
+
+Apps pin a verified SDK revision and ship a new build to deliver SDK changes to installed devices. `Tools/update-app-pins.py` updates multiple Xcode project pins together.
+
 ## Modules
 
 | Module | Description |

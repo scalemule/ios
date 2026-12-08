@@ -3,6 +3,17 @@ import SwiftUI
 import UIKit
 import ScaleMuleMediaEditing
 
+private struct ProfileAvatarShapeKey: EnvironmentKey {
+    static let defaultValue: ProfilePhotoEditorStyle.Shape = .circle
+}
+
+public extension EnvironmentValues {
+    var profileAvatarShape: ProfilePhotoEditorStyle.Shape {
+        get { self[ProfileAvatarShapeKey.self] }
+        set { self[ProfileAvatarShapeKey.self] = newValue }
+    }
+}
+
 /// How the photo editor looks and what it says, so one editor serves a
 /// person's profile photo and a business's logo in any app.
 public struct ProfilePhotoEditorStyle: Sendable {

@@ -41,6 +41,45 @@ final class FeedImageDeliveryTests: XCTestCase {
         await fulfillment(of: [hit], timeout: 2)
     }
 
+    func testAvatarTransfersCoalesceAndUseTheEntireURLAndDecodeSize() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        let cache = PublicRenditionCache(configuration: config, allowsTransientImages: true)
+        let bytes = try jpeg()
+        let first = URL(string: "https://avatars.example/tenant-a/person/photo.jpg?v=1")!
+        let second = URL(string: "https://avatars.example/tenant-b/person/photo.jpg?v=1")!
+        let changed = URL(string: "https://avatars.example/tenant-a/person/photo.jpg?v=2")!
+        let hit = expectation(description: "one request for ten views, another on pixel-size change")
+        hit.expectedFulfillmentCount = 2
+        hit.assertForOverFulfill = true
+        MockURLProtocol.requestHandler = { request in
+            hit.fulfill()
+            Thread.sleep(forTimeInterval: 0.06)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                    headerFields: ["Cache-Control": "public, max-age=60"])!, bytes)
+        }
+        defer { MockURLProtocol.requestHandler = nil }
+        let callers = (0..<10).map { _ in Task { await cache.image(first, longestSide: 32) } }
+        for caller in callers {
+            let image = await caller.value
+            XCTAssertEqual(image?.cgImage?.width, 32)
+        }
+        XCTAssertNil(cache.cached(second, longestSide: 32))
+        XCTAssertNil(cache.cached(changed, longestSide: 32))
+        XCTAssertNil(cache.cached(first, longestSide: 64))
+        let larger = await cache.image(first, longestSide: 64)
+        XCTAssertEqual(larger?.cgImage?.width, 64)
+        await fulfillment(of: [hit], timeout: 2)
+
+        MockURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                             headerFields: ["Cache-Control": "no-store"])!, bytes)
+        }
+        let transient = await cache.image(second, longestSide: 32)
+        XCTAssertNotNil(transient)
+        XCTAssertNil(cache.cached(second, longestSide: 32))
+    }
+
     func testOnlyExplicitlyPublicRenditionsCanSupplyAnAnonymousFirstFrame() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]

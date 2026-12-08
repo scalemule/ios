@@ -17,7 +17,10 @@ final class ChatModelsTests: XCTestCase {
     private var openAnswer: (HTTPURLResponse, Data)?
     /// When set, the send call waits here, so a test can look at the message while it is being sent.
     private var sendGate: DispatchSemaphore?
+    private var beforeMessagePage: (() -> Void)?
     private var listJSON = "[]"
+    private var aroundJSON = "{\"messages\": []}"
+    private var reactionStatus = 200
     private var pageJSON = "{\"messages\": []}"
 
     private func chat() -> ChatService {
@@ -26,6 +29,10 @@ final class ChatModelsTests: XCTestCase {
             let path = request.url?.path ?? ""
             let call = "\(request.httpMethod ?? "") \(path.replacingOccurrences(of: "/v1/chat", with: ""))"
             self.seen.append(request.url?.query.map { "\(call)?\($0)" } ?? call)
+            if path.hasSuffix("/around") { return TestFixtures.envelopedResponse(json: self.aroundJSON) }
+            if path.contains("/reactions"), self.reactionStatus != 200 {
+                return TestFixtures.mockResponse(statusCode: self.reactionStatus, json: #"{"success":false,"error":{"code":"forbidden","message":"Reaction refused"}}"#)
+            }
             switch (request.httpMethod, path) {
             case ("POST", "/v1/chat/conversations"):
                 if let answer = self.openAnswer { return answer }
@@ -33,6 +40,7 @@ final class ChatModelsTests: XCTestCase {
             case ("GET", "/v1/chat/conversations"):
                 return TestFixtures.envelopedResponse(json: self.listJSON)
             case ("GET", "/v1/chat/conversations/\(self.c1)/messages"):
+                self.beforeMessagePage?()
                 return TestFixtures.envelopedResponse(json: self.pageJSON)
             case ("POST", "/v1/chat/conversations/\(self.c1)/messages"):
                 self.sendGate?.wait()
@@ -287,6 +295,70 @@ final class ChatModelsTests: XCTestCase {
         await eventually("three calls") { self.seen.filter { $0.hasSuffix("/typing") }.count == 3 }
         try? await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertEqual(seen.filter { $0.hasSuffix("/typing") }.count, 3, "two 'typing' four seconds apart and one 'stopped'")
+    }
+
+    func testTwoViewersAgreeAfterDuplicateEventsRefusalAndOfflineChanges() async throws {
+        let json = messageJSON(id: "m1", from: them, "Game day")
+        pageJSON = "{\"messages\":[\(json)]}"
+        let service = chat()
+        let first = thread(service)
+        let second = ChatThreadModel(peerUserId: me, myUserId: them, chat: service, realtime: nil)
+        await first.start()
+        await second.start()
+        defer { first.stop(); second.stop() }
+
+        func broadcast(_ user: String, _ action: String, _ at: String) -> RealtimeEvent {
+            liveEvent(channel: "conversation:\(c1)", name: "reaction",
+                      ["conversation_id": c1, "message_id": "m1", "user_id": user,
+                       "emoji": "⚽", "action": action, "timestamp": at])
+        }
+        await first.toggleReaction("⚽", on: "m1")
+        let add = broadcast(me, "added", "2026-12-08T12:00:00Z")
+        for model in [first, second] {
+            model.handle(add)
+            model.handle(add)
+            XCTAssertEqual(model.messages.first?.reactions.first?.count, 1)
+        }
+        XCTAssertTrue(first.hasMyReaction(try XCTUnwrap(first.messages.first?.reactions.first)))
+        XCTAssertFalse(second.hasMyReaction(try XCTUnwrap(second.messages.first?.reactions.first)))
+        reactionStatus = 403
+        await second.toggleReaction("⚽", on: "m1")
+        XCTAssertEqual(second.messages.first?.reactions.first?.count, 1)
+        XCTAssertNotNil(second.errorMessage)
+        reactionStatus = 200
+        await first.toggleReaction("⚽", on: "m1")
+        XCTAssertTrue(seen.contains("DELETE /messages/m1/reactions/⚽"))
+        first.handle(broadcast(me, "removed", "2026-12-08T12:01:00Z"))
+        first.handle(add)
+        XCTAssertEqual(first.messages.first?.reactions.count, 0)
+        // The second client missed the removal. No new messages arrived.
+        pageJSON = #"{"messages":[]}"#
+        aroundJSON = "{\"messages\":[\(json)]}"
+        await second.catchUp()
+        XCTAssertEqual(second.messages.first?.reactions.count, 0)
+        XCTAssertTrue(seen.contains { $0.contains("/messages/m1/around") })
+    }
+
+    func testReactionArrivingDuringInitialPageIsAppliedOnce() async {
+        pageJSON = "{\"messages\":[\(messageJSON(id: "m1", from: them, "Hello"))]}"
+        let model = thread(chat())
+        let fetching = expectation(description: "message page requested")
+        let gate = DispatchSemaphore(value: 0)
+        beforeMessagePage = {
+            fetching.fulfill()
+            _ = gate.wait(timeout: .now() + 5)
+        }
+        let loading = Task { await model.start() }
+        await fulfillment(of: [fetching], timeout: 3)
+        let event = liveEvent(channel: "conversation:\(c1)", name: "reaction",
+                              ["message_id": "m1", "user_id": them, "emoji": "⚽", "action": "added"])
+        model.handle(event)
+        model.handle(event)
+        gate.signal()
+        await loading.value
+        defer { model.stop() }
+        XCTAssertEqual(model.messages.first?.reactions.first?.count, 1)
+        XCTAssertEqual(model.messages.first?.reactions.first?.userIds, [ChatID.key(them)])
     }
 
     func testCatchUpFetchesWhatArrivedWhileOffline() async {
