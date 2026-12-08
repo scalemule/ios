@@ -127,6 +127,7 @@ public struct PlayerLayerView: UIViewRepresentable {
 @MainActor
 public final class LoopingPlayer {
     public let player = AVQueuePlayer()
+    private var prerollGeneration = 0
     private var looper: AVPlayerLooper?
     private var loopObservation: NSKeyValueObservation?
     private var pendingFile: URL?
@@ -150,25 +151,34 @@ public final class LoopingPlayer {
     /// Actually prime AVFoundation's media pipeline while paused. Merely
     /// assigning an item and a buffer-duration hint does not perform a preroll.
     func prepareStart(timeout: TimeInterval = 5) async -> Bool {
+        let generation = prerollGeneration
         let seconds = timeout.isFinite ? min(max(0.1, timeout), 15) : 5
         let deadline = Date().addingTimeInterval(seconds)
         while player.status != .readyToPlay || player.currentItem?.status != .readyToPlay {
-            guard !Task.isCancelled, Date() < deadline, player.status != .failed,
+            guard generation == prerollGeneration, !Task.isCancelled, Date() < deadline, player.status != .failed,
                   player.currentItem?.status != .failed else { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        guard !Task.isCancelled, player.rate == 0 else { return false }
+        guard generation == prerollGeneration, !Task.isCancelled, player.rate == 0 else { return false }
         let watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.player.cancelPendingPrerolls()
+            guard !Task.isCancelled, let self, self.prerollGeneration == generation else { return }
+            self.player.cancelPendingPrerolls()
         }
         defer { watchdog.cancel() }
         return await withTaskCancellationHandler {
             await player.preroll(atRate: 1)
         } onCancel: {
-            Task { @MainActor [weak self] in self?.player.cancelPendingPrerolls() }
+            Task { @MainActor [weak self] in
+                guard let self, self.prerollGeneration == generation else { return }
+                self.player.cancelPendingPrerolls()
+            }
         }
+    }
+
+    fileprivate func cancelPreparation() {
+        prerollGeneration += 1
+        player.cancelPendingPrerolls()
     }
 
     public func load(_ url: URL) {
@@ -223,7 +233,7 @@ public final class LoopingPlayer {
     }
 
     public func stop() {
-        player.cancelPendingPrerolls()
+        cancelPreparation()
         player.pause()
         loopObservation = nil
         pendingFile = nil
@@ -689,8 +699,12 @@ public final class VideoPreloader {
         var finished = false
         var claimed = false
         var prerolled = false
+        var waitingForDecoder = false
+        var finishedPreroll = false
     }
     private var entries: [String: Entry] = [:]
+    private var decoding: Entry?
+    private var decoderTask: Task<Void, Never>?
     private var wanted: [String] = []
     private var activeVideoId: String?
     private var memoryWarning: NSObjectProtocol?
@@ -744,7 +758,7 @@ public final class VideoPreloader {
                     if self.entries[id] === entry { self.entries.removeValue(forKey: id) }
                     return
                 }
-                await self.prepare(entry, id: id, url: url)
+                self.installPlayer(entry, id: id, url: url)
                 _ = await poster
             }
         }
@@ -768,9 +782,10 @@ public final class VideoPreloader {
         guard let entry = entries[videoId], let player = entry.player else { return nil }
         entry.claimed = true
         entries.removeValue(forKey: videoId)
-        // The player is claimed, so prepare() no longer owns its lifetime.
+        // The visible cell now owns the player and its playback lifetime.
         // Let the coalesced poster request finish for the visible cell.
-        player.player.cancelPendingPrerolls()
+        if decoding === entry { decoderTask?.cancel() }
+        player.cancelPreparation()
         return player
     }
 
@@ -781,7 +796,7 @@ public final class VideoPreloader {
 
     /// Successfully prerolled entries, rather than merely allocated players.
     public var bufferedIds: [String] { orderedIds.filter { entries[$0]?.prerolled == true } }
-    public var preparingIds: [String] { orderedIds.filter { entries[$0]?.prerolled == false } }
+    public var preparingIds: [String] { orderedIds.filter { entries[$0]?.finishedPreroll == false } }
     private var orderedIds: [String] {
         let handoff = activeVideoId.flatMap { entries[$0] != nil && !wanted.contains($0) ? $0 : nil }
         return (handoff.map { [$0] } ?? []) + wanted.filter { entries[$0] != nil }
@@ -802,6 +817,7 @@ public final class VideoPreloader {
 
     private func release(_ entry: Entry) {
         entry.task?.cancel()
+        if decoding === entry { decoderTask?.cancel() }
         if !entry.claimed { entry.player?.stop() }
     }
 
@@ -810,11 +826,11 @@ public final class VideoPreloader {
         entries[id] = entry
         entry.task = Task { [weak self] in
             defer { entry.finished = true; entry.task = nil }
-            await self?.prepare(entry, id: id, url: url)
+            self?.installPlayer(entry, id: id, url: url)
         }
     }
 
-    private func prepare(_ entry: Entry, id: String, url: URL) async {
+    private func installPlayer(_ entry: Entry, id: String, url: URL) {
         guard !Task.isCancelled, entries[id] === entry else { return }
         let looping = LoopingPlayer()
         looping.player.isMuted = true
@@ -827,17 +843,35 @@ public final class VideoPreloader {
             copy.preferredPeakBitRate = preferredPeakBitRate.isFinite ? max(0, preferredPeakBitRate) : 1_000_000
         }
         entry.player = looping
-        let prepared = await looping.prepareStart()
-        guard !entry.claimed else { return }
-        guard !Task.isCancelled, entries[id] === entry else { looping.stop(); return }
-        // Byte buffering alone still leaves an empty surface during the next
-        // layer's first display transaction. Cache the paused decoder's frame
-        // and publish it to cells that have already been constructed.
-        if prepared, let image = await VideoFrameHold.image(from: looping.player),
-           !Task.isCancelled, !entry.claimed, entries[id] === entry {
-            VideoPosterStore.shared.store(image, for: id)
+        entry.waitingForDecoder = true
+        startNextPreroll()
+    }
+
+    /// Metadata, bytes and posters can load concurrently. Give the native decoder one
+    /// speculative preroll at a time. A visible cell may take any allocated player immediately.
+    private func startNextPreroll() {
+        guard decoding == nil,
+              let id = orderedIds.first(where: { entries[$0]?.waitingForDecoder == true }),
+              let entry = entries[id], let looping = entry.player else { return }
+        entry.waitingForDecoder = false
+        decoding = entry
+        decoderTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.decoding = nil
+                self.decoderTask = nil
+                self.startNextPreroll()
+            }
+            guard !Task.isCancelled, self.entries[id] === entry else { return }
+            let prepared = await looping.prepareStart()
+            guard !Task.isCancelled, self.entries[id] === entry else { return }
+            entry.prerolled = prepared
+            entry.finishedPreroll = true
+            if prepared, let image = await VideoFrameHold.image(from: looping.player),
+               !Task.isCancelled, self.entries[id] === entry {
+                VideoPosterStore.shared.store(image, for: id)
+            }
         }
-        entry.prerolled = prepared
     }
 
     /// Known URLs (also used by real-file playback tests).
