@@ -101,6 +101,8 @@ public actor MapMediaStore {
     private let memory = Memory()
     private var loading: [String: Task<UIImage?, Never>] = [:]
     private var fetching: [String: Task<URL?, Never>] = [:]
+    private var upcoming: [(id: String, maxPixel: Int)] = []
+    private var warming = false
 
     public init(service: CommunityMapsService) {
         self.service = service
@@ -109,11 +111,34 @@ public actor MapMediaStore {
         folder = caches.appendingPathComponent("ScaleMuleCommunityMaps", isDirectory: true).appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         memory.cache.countLimit = 120
+        memory.cache.totalCostLimit = 96 << 20
     }
 
     /// A picture already in memory (no waiting), for the first frame.
     public nonisolated func ready(_ id: String, maxPixel: Int) -> UIImage? {
         memory.cache.object(forKey: "\(id)-\(maxPixel)" as NSString)
+    }
+
+    /// Submit the next place covers in display order. A newer window replaces
+    /// the queue. At most three covers are requested, one speculative load at
+    /// a time. Visible cards join the same load. An empty window stops lookahead.
+    public func prepareImages(_ ids: [String], maxPixel: Int = 1200) async {
+        let device = ProcessInfo.processInfo
+        var seen = Set<String>()
+        upcoming.removeAll(keepingCapacity: true)
+        if !device.isLowPowerModeEnabled, device.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue {
+            for id in ids where seen.insert(id).inserted && ready(id, maxPixel: maxPixel) == nil {
+                upcoming.append((id, maxPixel))
+                if upcoming.count == 3 { break }
+            }
+        }
+        guard !warming else { return }
+        warming = true
+        defer { warming = false }
+        while !upcoming.isEmpty {
+            let next = upcoming.removeFirst()
+            _ = await image(next.id, maxPixel: next.maxPixel)
+        }
     }
 
     /// The picture, scaled so its long side is at most `maxPixel`. Nil when
@@ -125,7 +150,7 @@ public actor MapMediaStore {
         let file = folder.appendingPathComponent("\(Self.safe(id))-\(maxPixel).jpg")
         let service = service
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
-            if let data = try? Data(contentsOf: file), let image = UIImage(data: data) { return image }
+            if let data = try? Data(contentsOf: file), let image = Self.scaled(data, maxPixel: maxPixel) { return image }
             guard case .success(let data) = await service.media(id), let image = Self.scaled(data, maxPixel: maxPixel) else { return nil }
             if let jpeg = image.jpegData(compressionQuality: 0.85) { try? jpeg.write(to: file, options: .atomic) }
             return image
@@ -133,7 +158,9 @@ public actor MapMediaStore {
         loading[key] = task
         let image = await task.value
         loading[key] = nil
-        if let image { memory.cache.setObject(image, forKey: key as NSString) }
+        if let image, let pixels = image.cgImage {
+            memory.cache.setObject(image, forKey: key as NSString, cost: pixels.bytesPerRow * pixels.height)
+        }
         return image
     }
 
@@ -164,6 +191,7 @@ public actor MapMediaStore {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
                   kCGImageSourceThumbnailMaxPixelSize: maxPixel,
               ] as CFDictionary)
         else { return nil }

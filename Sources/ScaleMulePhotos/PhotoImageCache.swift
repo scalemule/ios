@@ -55,6 +55,62 @@ public final class PhotoImageCache {
         return image
     }
 
+    // A prefetch and a visible cell share the transfer and decode. Keep the
+    // service in the identity so separate clients never join the same request.
+    private struct Request: Hashable {
+        let service: ObjectIdentifier
+        let id: String
+        let width: Int
+        let format: String
+    }
+    private typealias Observer = @MainActor @Sendable (PhotosService.LoadState) -> Void
+    private struct Transfer {
+        let task: Task<ApiResponse<UIImage>, Never>
+        var observers: [UUID: Observer]
+        var state: PhotosService.LoadState?
+    }
+    private var transfers = [Request: Transfer]()
+
+    fileprivate func load(from service: PhotosService, id: String, width: Int, format: PhotoFormat,
+                          onState: (@MainActor @Sendable (PhotosService.LoadState) -> Void)?) async -> ApiResponse<UIImage> {
+        let request = Request(service: ObjectIdentifier(service), id: id, width: width, format: format.rawValue)
+        let observer = UUID()
+        let task: Task<ApiResponse<UIImage>, Never>
+        let callback: Observer = onState ?? { _ in }
+        if var transfer = transfers[request] {
+            transfer.observers[observer] = callback
+            transfers[request] = transfer
+            if let state = transfer.state { callback(state) }
+            task = transfer.task
+        } else {
+            task = Task {
+                await service.fetchImage(id: id, width: width, format: format, cache: self) { state in
+                    guard !Task.isCancelled, var transfer = self.transfers[request] else { return }
+                    transfer.state = state
+                    self.transfers[request] = transfer
+                    for notify in transfer.observers.values { notify(state) }
+                }
+            }
+            transfers[request] = Transfer(task: task, observers: [observer: callback])
+        }
+        return await withTaskCancellationHandler {
+            let result = await task.value
+            if transfers[request]?.observers[observer] != nil { transfers[request] = nil }
+            if Task.isCancelled { return .failure(ApiError(code: .networkError, message: "Photo request cancelled")) }
+            return result
+        } onCancel: {
+            Task { @MainActor in
+                guard var transfer = self.transfers[request], transfer.observers.removeValue(forKey: observer) != nil else { return }
+                if transfer.observers.isEmpty {
+                    self.transfers[request] = nil
+                    transfer.task.cancel()
+                } else {
+                    self.transfers[request] = transfer
+                }
+            }
+        }
+    }
+
     /// A picture made on this phone (for example your own new post).
     public func store(_ image: UIImage, for key: String) {
         memory.setObject(image, forKey: key as NSString, cost: Self.cost(image))
@@ -110,6 +166,14 @@ extension PhotosService {
         cache: PhotoImageCache? = nil,
         onState: (@MainActor @Sendable (LoadState) -> Void)? = nil
     ) async -> ApiResponse<UIImage> {
+        if let cache {
+            return await cache.load(from: self, id: id, width: width, format: format, onState: onState)
+        }
+        return await fetchImage(id: id, width: width, format: format, cache: nil, onState: onState)
+    }
+
+    fileprivate func fetchImage(id: String, width: Int, format: PhotoFormat, cache: PhotoImageCache?,
+                                onState: (@MainActor @Sendable (LoadState) -> Void)?) async -> ApiResponse<UIImage> {
         let key = PhotoImageCache.key(for: id)
         // One picture per photo: a cached one smaller than asked for (a
         // thumbnail) is fetched again at this size and replaces it.

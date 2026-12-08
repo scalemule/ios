@@ -4,6 +4,7 @@ import UIKit
 import XCTest
 import AVFoundation
 import ScaleMuleTestHelpers
+import ScaleMulePhotos
 import ScaleMuleMediaPosts
 @testable import ScaleMuleFeed
 @testable import ScaleMuleVideos
@@ -74,37 +75,109 @@ private final class VideoUpdates: ObservableObject {
 }
 
 private struct VideoPager: View {
-    let ids: [String]
+    let posts: [MediaPost]
+    let photos: PhotosService
     let videos: VideosService
     var maximumZoom: CGFloat = 1
     @ObservedObject var updates: VideoUpdates
     @State private var active: String?
 
-    private struct Video: Identifiable { let id: String }
+    static func posts(_ ids: [String]) throws -> [MediaPost] {
+        try ids.map { id in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "id": id, "mediaId": id, "authorId": "author", "authorName": "Creator",
+                "kind": "video", "isMine": false,
+            ])
+            return try JSONDecoder().decode(MediaPost.self, from: data)
+        }
+    }
 
     var body: some View {
-        FeedPager(items: ids.map(Video.init), activeID: $active, maximumZoom: maximumZoom,
-                  onUpcoming: { VideoPreloader.shared.preload($0.map(\.id), videos: videos) },
-                  onActiveChanged: { VideoPreloader.shared.activate($0?.id) }) { item, isActive in
-            RemoteVideoView(videoId: item.id, size: CGSize(width: 390, height: 844),
-                            isActive: isActive, videos: videos)
+        MediaPostFeedPager(items: posts, activeID: $active, photos: photos, videos: videos,
+                           maximumZoom: maximumZoom) { post, active in
+            MediaPostSurface(post: post, isActive: active, photos: photos, videos: videos)
                 .overlay(alignment: .top) { Text("Revision \(updates.revision)") }
         }
+        .environment(\.scenePhase, .active)
     }
 }
 
 final class FeedPagerTests: XCTestCase {
+    @MainActor
+    func testStandardPagerDrawsThePreparedPhotoOnTheFirstSettledFrame() async throws {
+        let ids = (0..<4).map { _ in UUID().uuidString }
+        let posts = try ids.map { id in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "id": id, "mediaId": id, "authorId": "author", "authorName": "Creator",
+                "kind": "photo", "width": 420, "height": 1080, "isMine": false,
+            ])
+            return try JSONDecoder().decode(MediaPost.self, from: data)
+        }
+        let colors: [UIColor] = [.white, .red, .green, .blue]
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 1080)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let images = Dictionary(uniqueKeysWithValues: zip(ids, colors).map { id, color in
+            (id, renderer.jpegData(withCompressionQuality: 0.9) { context in
+                color.setFill()
+                context.fill(bounds)
+            })
+        })
+        MockURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let id = url.deletingLastPathComponent().lastPathComponent
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "image/jpeg"])),
+                    try XCTUnwrap(images[id]))
+        }
+        let (app, _) = createTestClient()
+        let pager = MediaPostFeedPager(items: posts, activeID: .constant(nil),
+                                       photos: PhotosService(app: app), videos: VideosService(app: app))
+        let host = UIHostingController(rootView: pager.environment(\.scenePhase, .active).ignoresSafeArea())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            MockURLProtocol.requestHandler = nil
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ids.dropFirst().contains(where: { PhotoImageCache.shared.image(for: PhotoImageCache.key(for: $0)) == nil }) {
+            guard .now < deadline else { XCTFail("The standard feed did not warm its next three photos"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let collection = try XCTUnwrap(Self.find(UICollectionView.self, in: host.view))
+        for page in 1...3 {
+            collection.setContentOffset(CGPoint(x: 0, y: CGFloat(page) * collection.bounds.height), animated: false)
+            collection.layoutIfNeeded()
+            let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: page, section: 0)))
+            // Sample the actual UIKit cell during this display transaction.
+            // Waiting for another network or rendering pass would mask a blank first frame.
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.translateBy(x: -cell.bounds.midX, y: -cell.bounds.midY)
+            cell.layer.render(in: ctx)
+            let pixel = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertGreaterThan(pixel[page - 1], 190, "Expected the warmed photo on page \(page)")
+            for channel in 0..<3 where channel != page - 1 { XCTAssertLessThan(pixel[channel], 65) }
+        }
+    }
+
     @MainActor
     func testVisibleVideoKeepsItsLayerAndItemAcrossBindingEchoesAndContentUpdates() async throws {
         PlaybackAnalytics.isEnabled = false
         defer { PlaybackAnalytics.isEnabled = true }
         MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 404, json: "{}") }
         let (app, _) = createTestClient()
-        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        // Keep natural queue rollover outside this identity assertion.
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-continuous", withExtension: "mov", subdirectory: "Fixtures"))
         let ids = (0..<6).map { _ in UUID().uuidString }
         for id in ids { VideoFileCache.keep(clip, for: id) }
         let updates = VideoUpdates()
-        let host = UIHostingController(rootView: VideoPager(ids: ids, videos: VideosService(app: app), updates: updates).ignoresSafeArea())
+        let host = UIHostingController(rootView: VideoPager(posts: try VideoPager.posts(ids), photos: PhotosService(app: app), videos: VideosService(app: app), updates: updates).ignoresSafeArea())
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -193,7 +266,8 @@ final class FeedPagerTests: XCTestCase {
             preloader.buffer(id, url: clip)
         }
         XCTAssertEqual(preloader.preparingIds, ["b", "c"])
-        let deadline = Date().addingTimeInterval(6)
+        // Player readiness and the paused preroll each have a five-second deadline.
+        let deadline = Date().addingTimeInterval(15)
         while preloader.bufferedIds.count < 2, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["b", "c"])
         XCTAssertNotNil(preloader.take("c"))
@@ -207,7 +281,8 @@ final class FeedPagerTests: XCTestCase {
         let preloader = VideoPreloader()
         let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
         preloader.buffer("next", url: clip)
-        let deadline = Date().addingTimeInterval(6)
+        // Player readiness and the paused preroll each have a five-second deadline.
+        let deadline = Date().addingTimeInterval(15)
         while preloader.bufferedIds.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(preloader.bufferedIds, ["next"], "an actual AVFoundation preroll completed")
         if #available(iOS 18.0, *) {
@@ -410,10 +485,11 @@ final class FeedPagerTests: XCTestCase {
         defer { PlaybackAnalytics.isEnabled = true }
         MockURLProtocol.requestHandler = { _ in TestFixtures.mockResponse(statusCode: 404, json: "{}") }
         let (app, _) = createTestClient()
-        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        // Keep natural queue rollover outside this identity assertion.
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-continuous", withExtension: "mov", subdirectory: "Fixtures"))
         let ids = (0..<3).map { _ in UUID().uuidString }
         for id in ids { VideoFileCache.keep(clip, for: id) }
-        let host = UIHostingController(rootView: VideoPager(ids: ids, videos: VideosService(app: app), maximumZoom: 4, updates: VideoUpdates()).ignoresSafeArea())
+        let host = UIHostingController(rootView: VideoPager(posts: try VideoPager.posts(ids), photos: PhotosService(app: app), videos: VideosService(app: app), maximumZoom: 4, updates: VideoUpdates()).ignoresSafeArea())
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()

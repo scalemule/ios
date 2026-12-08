@@ -28,10 +28,10 @@ public final class PhotoPrefetcher {
 
     /// Each photo at its own width (for example upright 1080, wide 1600),
     /// nearest first. Earlier requests not listed are cancelled.
-    public func prefetch(_ requests: [(id: String, width: Int)]) {
+    public func prefetch(_ requests: [(id: String, width: Int)], preserving activeID: String? = nil) {
         let ids = requests.map(\.id)
         let wanted = Set(ids)
-        for (id, task) in running where !wanted.contains(id) {
+        for (id, task) in running where !wanted.contains(id) && id != activeID {
             task.cancel()
             running.removeValue(forKey: id)
         }
@@ -58,7 +58,7 @@ public final class PhotoPrefetcher {
             let next = waiting.removeFirst()
             running[next.id] = Task { [weak self, photos, cache] in
                 _ = await photos.loadImage(id: next.id, width: next.width, cache: cache)
-                self?.finished(next.id)
+                if !Task.isCancelled { self?.finished(next.id) }
             }
         }
     }

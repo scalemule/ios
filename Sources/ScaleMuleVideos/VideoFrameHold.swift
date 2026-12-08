@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import AVFoundation
 import CoreImage
+import Metal
 import UIKit
 
 /// A small, recent decoded frame behind AVPlayerLayer. AVFoundation can make
@@ -15,7 +16,13 @@ final class VideoFrameHold {
     private var displayLink: CADisplayLink?
     private var rendering: Task<Void, Never>?
     private var generation = 0
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let context: CIContext = {
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+        }
+        // Virtual displays can deliver decoded buffers without a Metal device.
+        return CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    }()
 
     @MainActor private final class Tick: NSObject {
         weak var owner: VideoFrameHold?

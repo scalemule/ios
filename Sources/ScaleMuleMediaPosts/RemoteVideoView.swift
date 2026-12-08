@@ -68,6 +68,7 @@ public struct RemoteVideoView: View {
     private let captionOut: Binding<String?>?
 
     @AppStorage private var muted: Bool
+    @Environment(\.feedVideoPreloader) private var preloader
     @StateObject private var model: VideoPlaybackModel
     @State private var firstFrameReady = false
     @State private var showsBuffering = false
@@ -264,7 +265,7 @@ public struct RemoteVideoView: View {
         if let localFile {
             model.play(file: localFile)
         } else {
-            model.play()
+            model.play(preparedBy: preloader)
         }
     }
 
@@ -298,7 +299,7 @@ public struct RemoteVideoView: View {
             .background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
         case .failed:
             Button {
-                model.play()
+                model.play(preparedBy: preloader)
             } label: {
                 Label(labels.failed, systemImage: "arrow.clockwise")
                     .font(.caption.weight(.semibold))
