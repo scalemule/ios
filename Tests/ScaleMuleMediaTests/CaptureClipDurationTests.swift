@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class CaptureClipDurationTests: XCTestCase {
     func testFinalizedMovieSurvivesWhenTheOutputTimerHasReset() async throws {
+        guard #available(iOS 17, *) else { throw XCTSkip("CaptureController requires iOS 17") }
         let fixture = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
         try FileManager.default.copyItem(at: fixture, to: url)
