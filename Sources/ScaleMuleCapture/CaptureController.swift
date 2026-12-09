@@ -334,7 +334,7 @@ public final class CaptureController: NSObject, ObservableObject {
     // MARK: - Photos
 
     @discardableResult
-    public func capturePhoto() async throws -> UIImage {
+    public func capturePhoto(maxPixelDimension: Int? = nil) async throws -> UIImage {
         guard !isCapturing else { throw CaptureError.alreadyCapturing }
         guard isSessionRunning else { throw CaptureError.sessionNotRunning }
         isCapturing = true
@@ -349,7 +349,18 @@ public final class CaptureController: NSObject, ObservableObject {
                 if let device = self.currentInput?.device, device.hasFlash, self.photoOutput.supportedFlashModes.contains(flash) {
                     settings.flashMode = flash
                 }
-                settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+                if let maxPixelDimension, maxPixelDimension > 0,
+                   let device = self.currentInput?.device {
+                    let available = device.activeFormat.supportedMaxPhotoDimensions
+                        .filter { $0.width <= self.photoOutput.maxPhotoDimensions.width && $0.height <= self.photoOutput.maxPhotoDimensions.height }
+                        .sorted { max($0.width, $0.height) < max($1.width, $1.height) }
+                    settings.maxPhotoDimensions = available.first {
+                        max($0.width, $0.height) >= maxPixelDimension
+                    } ?? available.last ?? self.photoOutput.maxPhotoDimensions
+                    settings.photoQualityPrioritization = .speed
+                } else {
+                    settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+                }
                 if let angle, let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
                     connection.videoRotationAngle = angle
                 }
