@@ -180,3 +180,58 @@ final class ChatServiceTests: XCTestCase {
         XCTAssertEqual(none, 0)
     }
 }
+
+extension ChatServiceTests {
+    func testCommunityMembershipRequiresConfiguredPublicID() async throws {
+        let room = CommunityRoom(id: try XCTUnwrap(UUID(uuidString: conversationId)), slug: "zenmath", title: "ZenMath")
+        let chat = service()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/chat/channels")
+            XCTAssertEqual(self.query(request), ["search": "zenmath"])
+            return TestFixtures.envelopedResponse(json: """
+            [{"id":"\(self.them)","visibility":"public","is_member":true},{"id":"\(self.conversationId)","visibility":"private","is_member":true}]
+            """)
+        }
+        do {
+            _ = try await chat.communityMembership(room)
+            XCTFail("A different public room or an existing private membership cannot stand in for the official room")
+        } catch { XCTAssertTrue(error is ApiError) }
+
+        MockURLProtocol.requestHandler = { _ in TestFixtures.envelopedResponse(json: """
+        [{"id":"\(self.conversationId)","visibility":"public","is_member":false}]
+        """) }
+        let member = try await chat.communityMembership(room)
+        XCTAssertFalse(member)
+        for (desired, action) in [(true, "join"), (false, "leave")] {
+            MockURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.url?.path, "/v1/chat/channels/\(self.conversationId)/\(action)")
+                return TestFixtures.envelopedResponse(json: "{}")
+            }
+            try await chat.setCommunityMembership(desired, in: room)
+        }
+    }
+
+    func testCommunityContentRules() {
+        for allowed in ["What was your fastest solve?", "Classic moves", "一緒に遊ぼう 🎉", "Новая игра"] {
+            XCTAssertTrue(CommunityTextFilter.permits(allowed))
+        }
+        XCTAssertFalse(CommunityTextFilter.permits("f.u.c.k"))
+        XCTAssertFalse(CommunityTextFilter.permits("他妈的"))
+    }
+}
+
+extension ChatServiceTests {
+    func testExternalDirectoryLinksAreHTTPSAndNeverAliasAnInternalRoom() throws {
+        func read(_ link: String, slug: String = "other-game") throws -> CommunityDirectory {
+            try JSONDecoder().decode(CommunityDirectory.self, from: Data("""
+            {"rooms":[{"id":"\(conversationId)","slug":"bay-area","title":"Bay Area"}],
+             "destinations":[{"slug":"\(slug)","title":"Other game","url":"\(link)"}]}
+            """.utf8))
+        }
+        XCTAssertEqual(try read("https://zenmath.com/community").destinations.count, 1)
+        XCTAssertThrowsError(try read("zenmath://community"))
+        XCTAssertThrowsError(try read("https://user@example.org/community"))
+        XCTAssertThrowsError(try read("https://zenmath.com/community", slug: "bay-area"))
+    }
+}

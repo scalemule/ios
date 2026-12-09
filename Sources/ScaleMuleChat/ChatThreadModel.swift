@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import ScaleMuleCore
 import ScaleMuleRealtime
+import ScaleMuleSafety
 
 /// One direct conversation, for a chat screen: its messages (oldest first),
 /// sending with the message shown at once, the other person's typing and
@@ -54,6 +55,7 @@ public final class ChatThreadModel: ObservableObject {
     private var eventDates = [ReactionKey: Date]()
     private var loadingReactionPages = [UUID: [ReactionChange]]()
     private var isCatchingUp = false
+    private var roomEventsDuringLoad: [RealtimeEvent]?
     private var channel: RealtimeSubscription?
     private var events: RealtimeSubscription?
     private var reconnects: AnyCancellable?
@@ -85,6 +87,12 @@ public final class ChatThreadModel: ObservableObject {
         self.now = now
     }
 
+    /// Bind directly to a curated room after membership has been verified.
+    public convenience init(room: CommunityRoom, myUserId: String, chat: ChatService, realtime: RealtimeClient?) {
+        self.init(peerUserId: "", myUserId: myUserId, chat: chat, realtime: realtime,
+                  conversation: ChatConversation(id: room.conversationId, conversationType: "channel", name: room.title))
+    }
+
     // MARK: - On and off screen
 
     public func start() async {
@@ -100,6 +108,7 @@ public final class ChatThreadModel: ObservableObject {
         defer { if generation == visibilityGeneration { isLoading = false } }
         guard await findConversation(), generation == visibilityGeneration, isOnScreen,
               let id = conversation?.id else { return }
+        if conversation?.conversationType == "channel" { roomEventsDuringLoad = [] }
         listen()
         let reactions = beginReactionPage()
         let initial = await chat.messages(conversationId: id)
@@ -114,14 +123,18 @@ public final class ChatThreadModel: ObservableObject {
             newestId = page.messages.first?.id
             hasOlder = page.hasMore
             finishReactionPage(reactions)
+            let buffered = roomEventsDuringLoad ?? []
+            roomEventsDuringLoad = nil
+            for event in buffered { handle(event) }
             hasLoaded = true
             errorMessage = nil
         case .failure(let error):
             loadingReactionPages.removeValue(forKey: reactions)
+            roomEventsDuringLoad = nil
             errorMessage = error.userFacingMessage
             return
         }
-        if case .success(let statuses) = await chat.readStatus(conversationId: id) {
+        if conversation?.isDirect == true, case .success(let statuses) = await chat.readStatus(conversationId: id) {
             noteRead(statuses.first { !ChatID.same($0.userId, myUserId) }?.lastReadDate)
         }
         await markRead()
@@ -140,6 +153,15 @@ public final class ChatThreadModel: ObservableObject {
         typingOff?.cancel()
         otherIsTyping = false
         stopTyping()
+        if conversation?.conversationType == "channel" {
+            // A moderator may take down or edit a post while the room is closed.
+            roomEventsDuringLoad = nil
+            hasLoaded = false
+            messages.removeAll { $0.delivery == .sent }
+            oldestId = nil
+            newestId = nil
+            hasOlder = false
+        }
     }
 
     private func findConversation() async -> Bool {
@@ -225,10 +247,13 @@ public final class ChatThreadModel: ObservableObject {
 
     public func loadOlder() async {
         guard hasOlder, !isLoadingOlder, let id = conversation?.id, let oldest = oldestId else { return }
+        let generation = visibilityGeneration
         isLoadingOlder = true
         let reactions = beginReactionPage()
         defer { finishReactionPage(reactions); isLoadingOlder = false }
-        switch await chat.messages(conversationId: id, before: oldest) {
+        let page = await chat.messages(conversationId: id, before: oldest)
+        guard generation == visibilityGeneration else { return }
+        switch page {
         case .success(let page):
             let known = Set(messages.map(\.id))
             messages.insert(contentsOf: page.messages.reversed().filter { !known.contains($0.id) && !$0.isDeleted }, at: 0)
@@ -244,6 +269,11 @@ public final class ChatThreadModel: ObservableObject {
         guard isOnScreen, hasLoaded, !isCatchingUp, let id = conversation?.id else { return }
         isCatchingUp = true
         defer { isCatchingUp = false }
+        if conversation?.conversationType == "channel" {
+            stop()
+            await start()
+            return
+        }
         await refreshLoadedReactions(in: id)
         guard isOnScreen, hasLoaded else { return }
         guard var cursor = newestId else {
@@ -453,13 +483,13 @@ public final class ChatThreadModel: ObservableObject {
             return true
         case .failure(let error):
             fail(localId)
-            if Self.needsConnection(error) {
+            if conversation.isDirect && Self.needsConnection(error) {
                 // The connection ended: what was said stays readable.
                 needsConnection = true
                 errorMessage = nil
             } else if error.statusCode == 403 {
                 cannotMessage = true
-                errorMessage = "You can't send messages to this person."
+                errorMessage = conversation.isDirect ? "You can't send messages to this person." : "You can't post in this room."
             } else {
                 errorMessage = error.userFacingMessage
             }
@@ -491,6 +521,20 @@ public final class ChatThreadModel: ObservableObject {
 
     @discardableResult
     public func report(_ message: ChatMessage, reason: ChatReportReason, description: String? = nil) async -> Bool {
+        if conversation?.conversationType == "channel" {
+            let category: ReportCategory
+            switch reason {
+            case .spam: category = .spam
+            case .harassment: category = .harassment
+            case .hate: category = .hateSpeech
+            case .violence: category = .violence
+            case .other: category = .other
+            }
+            let result = await ReportService(client: chat.client).report(.message, id: message.id, category: category,
+                                                                         reporterId: myUserId, description: description)
+            if let error = result.error { errorMessage = error.userFacingMessage }
+            return result.isSuccess
+        }
         switch await chat.report(messageId: message.id, reason: reason, description: description) {
         case .success:
             return true
@@ -554,6 +598,10 @@ public final class ChatThreadModel: ObservableObject {
         // The conversation's channel, or my own channel naming this conversation.
         let mine = event.channel == "conversation:\(id)" || (event.channel.hasPrefix("private:") && fields.conversationId == id)
         guard mine else { return }
+        if roomEventsDuringLoad != nil {
+            roomEventsDuringLoad?.append(event)
+            return
+        }
         switch event.name {
         case "new_message":
             guard let message = event.decode(ChatMessage.self) else { return }
