@@ -390,6 +390,46 @@ final class FeedPagerTests: XCTestCase {
         XCTAssertEqual(FeedLookahead.forwardOnly.items(in: items, at: 4, limit: 3, movingBackward: true), [5, 6, 7])
     }
 
+    func testTravelWindowWarmsFiveForwardAndKeepsThePreviousPostAtPageBoundaries() {
+        let posts = Array(0..<30)
+        let policy = FeedLookahead.directionOfTravel
+        XCTAssertEqual(policy.items(in: posts, at: 20, limit: 6), [21, 19, 22, 23, 24, 25])
+        XCTAssertEqual(policy.items(in: posts, at: 20, limit: 6, movingBackward: true), [19, 21, 18, 17, 16, 15])
+        XCTAssertEqual(policy.items(in: posts, at: 28, limit: 6), [29, 27, 26, 25, 24, 23])
+        XCTAssertEqual(policy.items(in: posts, at: 0, limit: 3), [1, 2, 3])
+    }
+
+    @MainActor
+    func testCrossingTheSameMidpointTwicePreservesAlreadyPreparedPages() throws {
+        var upcoming = [Int]()
+        let pager = FeedPager(items: (0..<40).map(Post.init), activeID: .constant(nil),
+                              lookahead: 6, lookaheadPolicy: .directionOfTravel,
+                              onUpcoming: { upcoming = $0.map(\.id) }) { post, active in
+            PostView(post: post, isActive: active)
+        }
+        let controller = FeedPagerController(pager: pager)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.view.layoutIfNeeded()
+        let list = try XCTUnwrap(Self.find(UICollectionView.self, in: controller.view))
+        func scroll(to page: Int) {
+            list.setContentOffset(CGPoint(x: 0, y: CGFloat(page) * list.bounds.height), animated: false)
+            controller.scrollViewDidScroll(list)
+        }
+        scroll(to: 23)
+        scroll(to: 22)
+        XCTAssertEqual(upcoming, [21, 23, 20, 24, 19, 25])
+        scroll(to: 23)
+        XCTAssertEqual(upcoming, [24, 22, 25, 21, 26, 20])
+        scroll(to: 24)
+        XCTAssertEqual(upcoming, [25, 23, 26, 27, 28, 29])
+        scroll(to: 23)
+        scroll(to: 22)
+        XCTAssertEqual(upcoming, [21, 23, 20, 19, 18, 17])
+    }
+
     @MainActor
     func testFastScrollingAdvancesPreparationBeforeDecelerationEndsAndDoesNotEchoScrollBack() async throws {
         var active: Int?

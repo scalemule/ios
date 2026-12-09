@@ -7,10 +7,30 @@ import UIKit
 public enum FeedLookahead: Sendable {
     case forwardOnly
     case bothDirections
+    /// Reserve the immediately preceding page for a reversal, then favor the direction of travel.
+    case directionOfTravel
 
     public func items<Element>(in items: [Element], at index: Int, limit: Int, movingBackward: Bool = false) -> [Element] {
         guard items.indices.contains(index), limit > 0 else { return [] }
         if self == .forwardOnly { return Array(items.dropFirst(index + 1).prefix(limit)) }
+        if self == .directionOfTravel {
+            let step = movingBackward ? -1 : 1
+            var result = [Element]()
+            func append(_ offset: Int) {
+                let neighbor = index + offset
+                if result.count < limit, items.indices.contains(neighbor) { result.append(items[neighbor]) }
+            }
+            append(step)
+            append(-step)
+            for direction in [step, -step] {
+                var offset = 2 * direction
+                while result.count < limit, items.indices.contains(index + offset) {
+                    append(offset)
+                    offset += direction
+                }
+            }
+            return result
+        }
         var result = [Element]()
         var distance = 1
         while distance < items.count && result.count < limit {
@@ -134,6 +154,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     private var active: Item.ID?
     private let activity = FeedActivity<Item.ID>()
     private var movingBackward = false
+    private var justReversed = false
     private var lastUpcoming: [Item.ID] = []
     private var lastPublishedActive: Item.ID?
     private var pinch: UIPinchGestureRecognizer?
@@ -253,10 +274,15 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func setActive(_ id: Item.ID?) {
         guard id != active else { return }
-        if pager.lookaheadPolicy == .bothDirections, let old = active.flatMap(order.firstIndex(of:)),
+        if pager.lookaheadPolicy != .forwardOnly, let old = active.flatMap(order.firstIndex(of:)),
            let new = id.flatMap(order.firstIndex(of:)) {
-            movingBackward = new < old
-        } else { movingBackward = false }
+            let backward = new < old
+            justReversed = abs(new - old) == 1 && backward != movingBackward
+            movingBackward = backward
+        } else {
+            justReversed = false
+            movingBackward = false
+        }
         active = id
         activity.activeID = id
         pager.onActiveChanged(id.flatMap { itemsByID[$0] })
@@ -273,7 +299,10 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func reportUpcoming() {
         guard let active, let index = order.firstIndex(of: active) else { return }
-        let next = pager.lookaheadPolicy.items(in: order, at: index, limit: pager.lookahead, movingBackward: movingBackward)
+        // A fast drag can cross the paging midpoint twice before settling.
+        // Keep some runway on both sides until a second page confirms the turn.
+        let policy: FeedLookahead = pager.lookaheadPolicy == .directionOfTravel && justReversed ? .bothDirections : pager.lookaheadPolicy
+        let next = policy.items(in: order, at: index, limit: pager.lookahead, movingBackward: movingBackward)
         if next != lastUpcoming {
             lastUpcoming = next
             pager.onUpcoming(next.compactMap { itemsByID[$0] })

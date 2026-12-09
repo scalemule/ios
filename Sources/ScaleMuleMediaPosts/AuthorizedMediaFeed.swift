@@ -57,6 +57,9 @@ public final class AuthorizedMediaFeed: ObservableObject {
     @Published private var grants = [String: VideoGrant]()
     private var checks = [String: Task<Void, Never>]()
     private var upcoming = [String]()
+    private var selected: FeedMediaReference?
+    private var lastSelection: ContinuousClock.Instant?
+    private var rapidSwipes = false
     private var current: String?
 
     public init(preloader: VideoPreloader? = nil) {
@@ -65,6 +68,12 @@ public final class AuthorizedMediaFeed: ObservableObject {
     }
 
     public func activate(_ reference: FeedMediaReference?) {
+        if selected != reference {
+            let now = ContinuousClock.now
+            rapidSwipes = lastSelection.map { now - $0 <= .seconds(1) } ?? false
+            lastSelection = reference == nil ? nil : now
+            selected = reference
+        }
         photos.activate(reference?.photo)
         current = reference?.videoPost
         players.activate(current.flatMap { posterID(for: $0) })
@@ -72,7 +81,11 @@ public final class AuthorizedMediaFeed: ObservableObject {
 
     public func prepare(_ references: [FeedMediaReference], using source: FeedPreparationSource) {
         let photoRefs = references.compactMap(\.photo)
-        photos.prepare(photoRefs, authorize: { ref in
+        let device = ProcessInfo.processInfo
+        let constrained = device.isLowPowerModeEnabled || device.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        // Cover the first quick swipes while there is still too little history to detect a burst.
+        let photoLimit = constrained ? 3 : (rapidSwipes ? 6 : 4)
+        photos.prepare(photoRefs, limit: photoLimit, authorize: { ref in
             guard let grant = await source.authorize(ref.postID), grant.videoId == nil else { return nil }
             return grant.photoId
         }, load: source.loadPublicPhoto)
@@ -144,6 +157,9 @@ public final class AuthorizedMediaFeed: ObservableObject {
     }
 
     private func clearVideos() {
+        selected = nil
+        lastSelection = nil
+        rapidSwipes = false
         for task in checks.values { task.cancel() }
         checks.removeAll()
         grants.removeAll()
@@ -162,7 +178,7 @@ public extension MediaFeedPager {
          onZoom: @escaping (Item) -> Void = { _ in },
          @ViewBuilder content: @escaping (Item, Bool) -> Content) {
         self.init(items: items, activeID: activeID, isVisible: isVisible, preparationRevision: preparationRevision,
-                  maximumZoom: maximumZoom, lookaheadPolicy: .bothDirections, activate: { preparation.activate($0.flatMap(reference)) },
+                  maximumZoom: maximumZoom, lookaheadPolicy: .directionOfTravel, activate: { preparation.activate($0.flatMap(reference)) },
                   prepare: { preparation.prepare($0.compactMap(reference), using: source) }, cancel: preparation.cancel,
                   suspend: preparation.suspend,
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom, content: content)

@@ -18,6 +18,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private struct Frame { let image: UIImage; let expires: ContinuousClock.Instant }
     @Published private var frames = [FeedPhotoReference: Frame]()
     private var work = [FeedPhotoReference: Task<Void, Never>]()
+    private var photoLimit = 3
     private var upcoming = [FeedPhotoReference]()
     private var current: FeedPhotoReference?
     private var suspended = false
@@ -50,7 +51,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         authorizationAvailable = true
         for task in work.values { task.cancel() }
         work.removeAll()
-        prepare(upcoming, authorize: authorize, load: load)
+        prepare(upcoming, limit: photoLimit, authorize: authorize, load: load)
     }
 
     public func activate(_ ref: FeedPhotoReference?) { current = ref }
@@ -60,11 +61,16 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     }
 
     public func prepare(_ next: [FeedPhotoReference], authorize: @escaping Authorize, load: @escaping Load) {
+        prepare(next, limit: 3, authorize: authorize, load: load)
+    }
+
+    func prepare(_ next: [FeedPhotoReference], limit: Int, authorize: @escaping Authorize, load: @escaping Load) {
         suspended = false
         discardSuspended?.cancel()
         discardSuspended = nil
         var seen = Set<String>()
-        upcoming = Array(next.filter { seen.insert($0.postID).inserted }.prefix(3))
+        photoLimit = min(6, max(1, limit))
+        upcoming = Array(next.filter { seen.insert($0.postID).inserted }.prefix(photoLimit))
         var wanted = Set(upcoming)
         if let current { wanted.insert(current) }
         for (ref, task) in work where !wanted.contains(ref) {
