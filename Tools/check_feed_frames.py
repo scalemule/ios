@@ -14,7 +14,8 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("result")
 parser.add_argument("test", help="XCTest identifier, e.g. FeedTests/testLiveSwipes()")
-parser.add_argument("--swipes", type=int, default=6)
+parser.add_argument("--swipes", "--count", type=int, default=6)
+parser.add_argument("--activity-prefix", help="Measure each named XCTest activity through its last recorded child action")
 parser.add_argument("--directions", help="Expected swipe sequence, e.g. UUUUUUDDDDDD")
 parser.add_argument("--require-device", action="store_true")
 parser.add_argument("--max-blank-ms", type=int, default=250)
@@ -33,22 +34,35 @@ activity = json.loads(subprocess.check_output(
     ["xcrun", "xcresulttool", "get", "test-results", "activities", *common]
 ))
 
-def swipes(rows):
+def activities(rows):
     for row in rows:
-        title = row.get("title", "")
-        if title.startswith(("Swipe up ", "Swipe down ")):
-            yield row["startTime"], "U" if title.startswith("Swipe up ") else "D"
-        yield from swipes(row.get("childActivities", []))
+        yield row
+        yield from activities(row.get("childActivities", []))
 
 runs = activity["testRuns"]
 if len(runs) != 1:
     raise SystemExit("Select one test run on one device.")
-events = list(swipes(runs[0]["activities"]))
-times = [stamp for stamp, _ in events]
-if args.directions and args.directions != "".join(direction for _, direction in events):
-    raise SystemExit("The recorded swipe directions do not match the required sequence.")
-if len(times) != args.swipes:
-    raise SystemExit(f"Expected {args.swipes} swipes, found {len(times)}.")
+rows = list(activities(runs[0]["activities"]))
+if args.activity_prefix:
+    if args.directions:
+        parser.error("Choose named activities or a swipe sequence.")
+    intervals = []
+    for row in rows:
+        if row["title"].startswith(args.activity_prefix):
+            children = row.get("childActivities", [])
+            if len(children) < 2:
+                raise SystemExit("Record at least two child actions to delimit each activity.")
+            intervals.append((row["title"], children[0]["startTime"], children[-1]["startTime"]))
+else:
+    swipes = [r for r in rows if r["title"].startswith(("Swipe up ", "Swipe down "))]
+    directions = "".join("U" if r["title"].startswith("Swipe up ") else "D" for r in swipes)
+    if args.directions and args.directions != directions:
+        raise SystemExit("The recorded swipe directions do not match the required sequence.")
+    intervals = [(f"Swipe {i + 1} ({directions[i]})", row["startTime"],
+                  swipes[i + 1]["startTime"] if i + 1 < len(swipes) else None)
+                 for i, row in enumerate(swipes)]
+if len(intervals) != args.swipes:
+    raise SystemExit(f"Expected {args.swipes} measured intervals, found {len(intervals)}.")
 with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["xcrun", "xcresulttool", "export", "attachments", *common,
                     "--output-path", folder, "--filter", "*.mp4"], stdout=subprocess.DEVNULL, check=True)
@@ -70,17 +84,18 @@ for offset in range(0, len(samples), 1024):
     pixels = sorted(samples[offset:offset + 1024])
     frames.append(pixels[960] - pixels[40] < 12 and pixels[960] < 45)
 worst = 0
-for index, timestamp in enumerate(times):
+for label, timestamp, end in intervals:
     first = round((timestamp - start) * 30)
-    stop = round((times[index + 1] - start) * 30) if index + 1 < len(times) else len(frames)
+    # Xcode's variable-frame-rate recording can end during the final XCTest assertion.
+    stop = min(round((end - start) * 30), len(frames)) if end is not None else len(frames)
     if not 0 <= first < stop <= len(frames):
         raise SystemExit("Swipe timestamp falls outside the recording.")
     interval = frames[first:stop]
     if len(interval) < 24:
-        raise SystemExit(f"Insufficient footage for swipe {index + 1}.")
+        raise SystemExit(f"Insufficient footage for {label}.")
     runs = [sum(1 for _ in group) for blank, group in itertools.groupby(interval) if blank]
     duration = round(1000 * max(runs, default=0) / 30)
     worst = max(worst, duration)
-    print(f"Swipe {index + 1} ({events[index][1]}): {duration} ms longest blank interval")
+    print(f"{label}: {duration} ms longest blank interval")
 if worst > args.max_blank_ms:
     raise SystemExit(f"Feed exceeded {args.max_blank_ms} ms.")

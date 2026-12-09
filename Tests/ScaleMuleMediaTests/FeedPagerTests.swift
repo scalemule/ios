@@ -38,6 +38,22 @@ private final class Tracker: ObservableObject {
     deinit { MainActor.assumeIsolated { Alive.count -= 1 } }
 }
 
+@MainActor private final class TabFeedState: ObservableObject {
+    @Published var visible = true
+    var prepared = [Int]()
+}
+
+private struct TabFeedHarness: View {
+    @ObservedObject var state: TabFeedState
+    var body: some View {
+        MediaFeedPager(items: (0..<6).map(Post.init), activeID: .constant(0), isVisible: state.visible,
+                       activate: { _ in }, prepare: { state.prepared = $0.map(\.id) },
+                       cancel: { state.prepared = [] }) { post, selected in
+            PostView(post: post, isActive: selected)
+        }
+    }
+}
+
 private struct StatefulPager: View {
     let posts: [Post]
     let onUpcoming: ([Post]) -> Void
@@ -334,6 +350,34 @@ final class FeedPagerTests: XCTestCase {
         await fulfillment(of: [played], timeout: 12)
         player.player.removeTimeObserver(observer)
         player.stop()
+    }
+
+    @MainActor
+    func testReturningToAnUnchangedTabRestartsItsMediaWindowBeforeTheNextSwipe() async throws {
+        let state = TabFeedState()
+        let tabs = UITabBarController()
+        let host = UIHostingController(rootView: TabFeedHarness(state: state).environment(\.scenePhase, .active))
+        tabs.viewControllers = [host, UIViewController()]
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = tabs
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func waitForWindow(_ expected: [Int]) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while state.prepared != expected, .now < deadline { try await Task.sleep(for: .milliseconds(15)) }
+            XCTAssertEqual(state.prepared, expected)
+        }
+        try await waitForWindow([1, 2, 3, 4, 5])
+        for _ in 0..<2 {
+            state.visible = false
+            tabs.selectedIndex = 1
+            try await waitForWindow([])
+            tabs.selectedIndex = 0
+            // The tab appears before its parent's selection notification arrives.
+            try await Task.sleep(for: .milliseconds(50))
+            state.visible = true
+            try await waitForWindow([1, 2, 3, 4, 5])
+        }
     }
 
     func testMediaWindowProtectsBothNeighborsAndPrioritizesReverseTravelWithinTheSameBudget() {

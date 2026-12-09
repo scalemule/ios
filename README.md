@@ -660,6 +660,9 @@ Map listing entries to `.photo(FeedPhotoReference(postID:photoID:))`,
 with the video's ScaleMule service, a read-only authorization callback and an
 anonymous public photo loader. The pager starts preparation on appearance and reserves space for the neighboring
 post in each direction. Reversing direction reorders the same bounded window.
+Returning to a tab restarts preparation immediately. While covered, the feed
+releases video players and pauses network work. A quick return can reuse
+the adjacent public photos until their existing access checks expire.
 
 ```swift
 MediaFeedPager(items: posts, activeID: $selected, isVisible: showingFeed,

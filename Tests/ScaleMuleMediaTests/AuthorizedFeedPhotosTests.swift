@@ -114,6 +114,37 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
     }
 
+    func testCoveredTabRestoresValidNeighborsImmediatelyAndWithdrawsADeniedRenewal() async throws {
+        let clock = Clock()
+        let window = clock.window()
+        defer { window.cancel() }
+        let image = UIImage()
+        window.prepare([post], authorize: { $0.photoID }, load: { _ in image })
+        try await waitFor { window.image(for: self.post) === image }
+        window.suspend()
+        XCTAssertNil(window.image(for: post))
+        clock.now = clock.now.advanced(by: .seconds(1))
+        var recheck: CheckedContinuation<String?, Never>?
+        window.prepare([post], authorize: { _ in await withCheckedContinuation { recheck = $0 } },
+                       load: { _ in image })
+        XCTAssertTrue(window.image(for: post) === image)
+        try await waitFor { recheck != nil }
+        recheck?.resume(returning: nil)
+        try await waitFor { window.image(for: self.post) == nil }
+    }
+
+    func testCoveredTabNeverExtendsAnExpiredGrant() async throws {
+        let clock = Clock()
+        let window = clock.window()
+        defer { window.cancel() }
+        window.prepare([post], authorize: { $0.photoID }, load: { _ in UIImage() })
+        try await waitFor { window.image(for: self.post) != nil }
+        window.suspend()
+        clock.now = clock.now.advanced(by: .seconds(18))
+        window.prepare([post], authorize: { _ in nil }, load: { _ in UIImage() })
+        XCTAssertNil(window.image(for: post))
+    }
+
     func testCustomFeedStartsImmediatelyAndRequiresOneMatchingGrant() async throws {
         let (app, _) = createTestClient()
         let window = AuthorizedMediaFeed()
