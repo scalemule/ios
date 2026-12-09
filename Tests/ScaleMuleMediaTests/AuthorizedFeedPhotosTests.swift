@@ -1,6 +1,8 @@
 #if os(iOS)
 import UIKit
 import XCTest
+import ScaleMuleTestHelpers
+import ScaleMuleVideos
 @testable import ScaleMuleMediaPosts
 
 @MainActor
@@ -52,26 +54,48 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
     }
 
-    func testNearestFrameRenewsAcrossAnIdlePauseWithoutReloadingBytes() async throws {
-        let window = AuthorizedFeedPhotos(lifetime: .milliseconds(300))
+    // Drive the same deadlines as a real viewer without depending on simulator
+    // scheduling a task during a 200 ms window on a shared CI machine.
+    @MainActor private final class Clock {
+        var now = ContinuousClock.now
+        func sleep(until deadline: ContinuousClock.Instant) async {
+            while now < deadline && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+        }
+        func window(renewing count: Int = 1) -> AuthorizedFeedPhotos {
+            AuthorizedFeedPhotos(authorizationAvailable: true, lifetime: .seconds(15),
+                                 renewalCount: count, now: { self.now }, sleepUntil: sleep(until:))
+        }
+    }
+
+    func testBothNeighborsRenewAcrossAnIdlePauseWithoutReloadingBytes() async throws {
+        let clock = Clock()
+        let window = clock.window(renewing: 2)
         defer { window.cancel() }
         let image = UIImage()
+        let previous = FeedPhotoReference(postID: "previous", photoID: "back")
         let farther = FeedPhotoReference(postID: "farther", photoID: "other")
+        let refs = [post, previous, farther]
         var checks = [FeedPhotoReference: Int]()
         var loads = 0
-        window.prepare([post, farther], authorize: { ref in
+        window.prepare(refs, authorize: { ref in
             checks[ref, default: 0] += 1
             return ref.photoID
         }, load: { _ in loads += 1; return image })
-        try await waitFor { checks[self.post, default: 0] >= 3 }
+        try await waitFor { refs.allSatisfy { window.image(for: $0) === image } }
+        for expected in 2...3 {
+            clock.now = clock.now.advanced(by: .seconds(10))
+            try await waitFor { checks[self.post] == expected && checks[previous] == expected }
+        }
         XCTAssertTrue(window.image(for: post) === image)
+        XCTAssertTrue(window.image(for: previous) === image)
         XCTAssertNil(window.image(for: farther))
         XCTAssertEqual(checks[farther], 1)
-        XCTAssertEqual(loads, 2)
+        XCTAssertEqual(loads, 3)
     }
 
     func testStalledRenewalExpiresAndDenialDoesNotRestoreTheFrame() async throws {
-        let window = AuthorizedFeedPhotos(lifetime: .milliseconds(200))
+        let clock = Clock()
+        let window = clock.window()
         defer { window.cancel() }
         var renewal: CheckedContinuation<String?, Never>?
         var checks = 0
@@ -80,11 +104,37 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
             if checks == 1 { return ref.photoID }
             return await withCheckedContinuation { renewal = $0 }
         }, load: { _ in UIImage() })
+        try await waitFor { window.image(for: self.post) != nil }
+        clock.now = clock.now.advanced(by: .seconds(10))
         try await waitFor { renewal != nil }
-        try await waitFor { window.image(for: self.post) == nil }
+        clock.now = clock.now.advanced(by: .seconds(5))
+        XCTAssertNil(window.image(for: post))
         renewal?.resume(returning: nil)
         await Task.yield()
         XCTAssertNil(window.image(for: post))
+    }
+
+    func testCustomFeedStartsImmediatelyAndRequiresOneMatchingGrant() async throws {
+        let (app, _) = createTestClient()
+        let window = AuthorizedMediaFeed()
+        defer { window.cancel() }
+        let image = UIImage()
+        let denied = FeedPhotoReference(postID: "ambiguous", photoID: "private")
+        let video = UUID().uuidString
+        let completed = expectation(description: "both ambiguous responses checked")
+        completed.expectedFulfillmentCount = 2
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { code in
+            if code == self.post.postID { return FeedMediaGrant(photoId: self.post.photoID) }
+            completed.fulfill()
+            return FeedMediaGrant(photoId: denied.photoID, videoId: video)
+        }, loadPublicPhoto: { _ in image })
+        window.prepare([.photo(post), .photo(denied), .video(postID: "movie")], using: source)
+        await fulfillment(of: [completed], timeout: 2)
+        try await waitFor { window.photo(for: self.post) === image }
+        XCTAssertNil(window.photo(for: denied))
+        XCTAssertNil(window.posterID(for: "movie"))
+        window.cancel()
+        XCTAssertNil(window.photo(for: post))
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {

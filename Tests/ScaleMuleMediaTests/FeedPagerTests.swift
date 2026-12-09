@@ -336,6 +336,16 @@ final class FeedPagerTests: XCTestCase {
         player.stop()
     }
 
+    func testMediaWindowProtectsBothNeighborsAndPrioritizesReverseTravelWithinTheSameBudget() {
+        let items = Array(0..<10)
+        let policy = FeedLookahead.bothDirections
+        XCTAssertEqual(policy.items(in: items, at: 4, limit: 3), [5, 3, 6])
+        XCTAssertEqual(policy.items(in: items, at: 4, limit: 3, movingBackward: true), [3, 5, 2])
+        XCTAssertEqual(policy.items(in: items, at: 0, limit: 3, movingBackward: true), [1, 2, 3])
+        XCTAssertEqual(policy.items(in: items, at: 9, limit: 3), [8, 7, 6])
+        XCTAssertEqual(FeedLookahead.forwardOnly.items(in: items, at: 4, limit: 3, movingBackward: true), [5, 6, 7])
+    }
+
     @MainActor
     func testFastScrollingAdvancesPreparationBeforeDecelerationEndsAndDoesNotEchoScrollBack() async throws {
         var active: Int?

@@ -635,11 +635,6 @@ public final class VideoPlaybackModel: ObservableObject {
             guard !Task.isCancelled else { ready.stop(); return }
             objectWillChange.send()
             looping = ready
-            // On screen now: buffer as much as the network allows.
-            for item in looping.player.items() {
-                item.preferredForwardBufferDuration = 0
-                item.preferredPeakBitRate = 0
-            }
             looping.player.isMuted = isMuted
             looping.player.play()
             playerStarted()
@@ -787,6 +782,10 @@ public final class VideoPreloader {
         // Let the coalesced poster request finish for the visible cell.
         if decoding === entry { decoderTask?.cancel() }
         player.cancelPreparation()
+        for item in player.player.items() {
+            item.preferredForwardBufferDuration = 0
+            item.preferredPeakBitRate = 0
+        }
         return player
     }
 

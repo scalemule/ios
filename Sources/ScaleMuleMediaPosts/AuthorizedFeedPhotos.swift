@@ -21,18 +21,26 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private var upcoming = [FeedPhotoReference]()
     private var current: FeedPhotoReference?
     private var authorizationAvailable: Bool
+    private let renewalCount: Int
     private let lifetime: Duration
 
     private let now: @MainActor () -> ContinuousClock.Instant
+    private let sleepUntil: @MainActor (ContinuousClock.Instant) async -> Void
 
-    public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15)) {
-        self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, now: { .now })
+    public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15), renewalCount: Int = 1) {
+        self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, renewalCount: renewalCount, now: { .now })
     }
 
-    init(authorizationAvailable: Bool, lifetime: Duration, now: @escaping @MainActor () -> ContinuousClock.Instant) {
+    init(authorizationAvailable: Bool, lifetime: Duration, renewalCount: Int = 1,
+         now: @escaping @MainActor () -> ContinuousClock.Instant,
+         sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async -> Void = { deadline in
+             try? await Task.sleep(until: deadline, clock: .continuous)
+         }) {
+        self.sleepUntil = sleepUntil
         self.now = now
         self.authorizationAvailable = authorizationAvailable
         self.lifetime = lifetime
+        self.renewalCount = min(3, max(1, renewalCount))
     }
 
     public func enableAuthorization(authorize: @escaping Authorize, load: @escaping Load) {
@@ -81,7 +89,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         }
     }
 
-    // Renew just the nearest upcoming photo while the viewer reads the current post.
+    // Keep the immediate swipe targets authorized while the viewer reads the current post.
     // Expiry runs independently so a stalled or denied check cannot extend a grant.
     private func maintain(_ image: UIImage, for ref: FeedPhotoReference,
                           until firstExpiry: ContinuousClock.Instant, authorize: @escaping Authorize) async {
@@ -89,18 +97,18 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         while !Task.isCancelled {
             frames[ref] = Frame(image: image, expires: expires)
             let deadline = expires
-            let expiry = Task { [weak self] in
-                try? await Task.sleep(until: deadline, clock: .continuous)
+            let expiry = Task { [weak self, sleepUntil] in
+                await sleepUntil(deadline)
                 guard !Task.isCancelled, self?.frames[ref]?.expires == deadline else { return }
                 self?.frames[ref] = nil
             }
             defer { expiry.cancel() }
-            try? await Task.sleep(until: expires - lifetime / 3, clock: .continuous)
-            if upcoming.first != ref {
-                try? await Task.sleep(until: expires, clock: .continuous)
+            await sleepUntil(expires - lifetime / 3)
+            if !upcoming.prefix(renewalCount).contains(ref) {
+                await sleepUntil(expires)
             }
             guard !Task.isCancelled else { return }
-            guard upcoming.first == ref, await authorize(ref) == ref.photoID else {
+            guard upcoming.prefix(renewalCount).contains(ref), await authorize(ref) == ref.photoID else {
                 if !Task.isCancelled { frames[ref] = nil }
                 return
             }

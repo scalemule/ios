@@ -653,13 +653,38 @@ runs for both forms. Keep ranking, audience rules, permissions and purchase
 decisions with the app's source. For example, a YouSnaps membership controls
 whether a fan can view a creator's post.
 
-For a different post schema use `MediaFeedPager`. Supply the source's
-`activate`, `prepare` and `cancel` operations. A source that requires viewer
-approval for an anonymous public rendition can use one `AuthorizedFeedPhotos`
-per viewer and screen. Pass the post and exact photo ID, a read-only approval
-call, and a rendition loader. Use `FeedPhotoSurface` to show an approved decoded
-image immediately. Keep purchases and view counts on the visible post's normal
-path. A protected asset needs a viewer-authorized delivery path.
+For a custom source with post-level access rules, create one
+`@StateObject var preparation = AuthorizedMediaFeed()` per viewer and screen.
+Map listing entries to `.photo(FeedPhotoReference(postID:photoID:))`,
+`.video(postID:)` or nil for protected media. Supply `FeedPreparationSource`
+with the video's ScaleMule service, a read-only authorization callback and an
+anonymous public photo loader. The pager starts preparation on appearance and reserves space for the neighboring
+post in each direction. Reversing direction reorders the same bounded window.
+
+```swift
+MediaFeedPager(items: posts, activeID: $selected, isVisible: showingFeed,
+               preparation: preparation, source: source, reference: \.mediaReference) { post, active in
+    PostCell(post: post, active: active, preparation: preparation)
+}
+```
+
+The cell observes the same window, reads `photo(for:)` or `posterID(for:)` for
+its exact post, and calls `player(for:)` after the visible post approves that
+video ID. A missing, denied or ambiguous grant keeps the speculative frame
+offscreen. Keep purchases, access to protected media and counting actual views
+on the visible post's normal path. The lower-level pager callbacks remain
+available for sources with different preparation rules.
+
+For a custom backend, verify a known public rendition against the deployed URL
+with a QA session in `FEED_QA_COOKIE` or `FEED_QA_AUTHORIZATION`. Record an
+XCTest that swipes distinct textured photos after sign-in, keeps the recording,
+and checks the same posts reappear in order when swiping back. Run both checks before
+distributing the app. The frame check measures black intervals at 30 fps.
+
+```sh
+python3 Tools/check_feed_grant.py "$GRANT_URL" --photo-id "$EXPECTED_PHOTO_ID"
+python3 Tools/check_feed_frames.py Feed.xcresult 'FeedTests/testLiveSwipes()' --require-device --swipes 12 --directions UUUUUUDDDDDD
+```
 
 For a scrolling directory of map places, keep its card layout. Give the guide's
 `MapMediaStore.prepareImages` the upcoming public cover IDs at the card's
