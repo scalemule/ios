@@ -146,12 +146,16 @@ public struct ProfilePhotoButton<Camera: View>: View {
             guard let owner = currentUser()?.id else { return }
             draft = Draft(image: image, owner: owner)
             #if DEBUG
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.dismissed")
+            UserDefaults.standard.synchronize()
             print("PROFILE_PHOTO camera dismissed \(Date().timeIntervalSince1970) size=\(image.size)")
             #endif
         }) {
             camera { image in
                 captured = image
                 #if DEBUG
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.callback")
+                UserDefaults.standard.synchronize()
                 print("PROFILE_PHOTO camera callback \(Date().timeIntervalSince1970) size=\(String(describing: image?.size))")
                 #endif
             }
@@ -168,6 +172,8 @@ public struct ProfilePhotoButton<Camera: View>: View {
             .preferredColorScheme(.dark)
             .onAppear {
                 #if DEBUG
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.editor")
+                UserDefaults.standard.synchronize()
                 print("PROFILE_PHOTO editor appeared \(Date().timeIntervalSince1970)")
                 #endif
             }
