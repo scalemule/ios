@@ -24,7 +24,7 @@ import ScaleMuleLocation
 ///   undone if the server refuses (409 means it was already liked).
 /// - Reported posts and blocked people disappear at once.
 ///
-/// Draw it with `FeedPager`, `RemotePhotoView` and `RemoteVideoView`.
+/// Use the shared SocialFeedScreen, or MediaPostFeedPager for a custom layout.
 @MainActor
 public final class SocialFeedModel: ObservableObject {
     public enum Filter: String, CaseIterable, Sendable {
@@ -63,6 +63,7 @@ public final class SocialFeedModel: ObservableObject {
     @Published public private(set) var hasLoaded = false
     @Published public private(set) var isLoadingMore = false
     @Published public private(set) var error: Error?
+    @Published public private(set) var paginationError: Error?
     @Published public private(set) var hasMore = true
     /// Posts newer than the top of the list, waiting for `showNewItems()`.
     @Published public private(set) var newItems: [MediaPost] = []
@@ -223,6 +224,7 @@ public final class SocialFeedModel: ObservableObject {
         defer { if mine == loadGeneration { loadingFirstPage = false } }
         isLoading = items.isEmpty
         error = nil
+        paginationError = nil
         do {
             nextPage = 1
             nextCursor = nil
@@ -255,14 +257,17 @@ public final class SocialFeedModel: ObservableObject {
     public func loadMore() async {
         guard !isFixed, !isLoadingMore, !isLoading, !loadingFirstPage, hasMore else { return }
         isLoadingMore = true
+        paginationError = nil
         defer { isLoadingMore = false }
+        let mine = loadGeneration
         do {
-            let mine = loadGeneration
             let page = try await fetchNext(generation: mine)
             guard mine == loadGeneration else { return }
             let known = Set(items.map(\.id))
             items.append(contentsOf: visible(fromServer(page.filter { !known.contains($0.id) })))
         } catch {
+            guard mine == loadGeneration, !Task.isCancelled else { return }
+            paginationError = error
             logger.error("Load more failed: \(error.localizedDescription, privacy: .public)")
         }
     }

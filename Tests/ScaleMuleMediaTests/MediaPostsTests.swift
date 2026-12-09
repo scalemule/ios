@@ -1014,6 +1014,32 @@ extension SocialFeedModelTests {
         XCTAssertEqual(model.items.map(\.id), ["new", "a", "b", "c"])
     }
 
+    func testFailedNextPageKeepsPostsAndRetriesTheSameCursor() async {
+        var cursors: [String] = []
+        server.start { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            guard let cursor = query?.first(where: { $0.name == "before" })?.value else {
+                return ok(page(["a", "b"], next: "b"))
+            }
+            cursors.append(cursor)
+            if cursors.count == 1 {
+                return TestFixtures.mockResponse(statusCode: 400, json: #"{"error":{"code":"BAD_REQUEST","message":"Page unavailable"}}"#)
+            }
+            return ok(page(["c"]))
+        }
+        let model = await model()
+        await model.loadFeed()
+        await model.loadMore()
+        XCTAssertEqual(model.items.map(\.id), ["a", "b"])
+        XCTAssertNotNil(model.paginationError)
+        XCTAssertTrue(model.hasMore)
+        await model.loadMore()
+        XCTAssertNil(model.paginationError)
+        XCTAssertEqual(cursors, ["b", "b"])
+        XCTAssertEqual(model.items.map(\.id), ["a", "b", "c"])
+        XCTAssertFalse(model.hasMore)
+    }
+
     func testFullPageWithoutCursorIsTheEnd() async {
         server.start { _ in ok(page(["a", "b", "c"])) }
         let model = await model()
@@ -1119,6 +1145,9 @@ extension SocialFeedModelTests {
         XCTAssertEqual(plan.photos.map(\.id), ["p0", "p1", "p2", "p3"])
         let warm = FeedPreloadPlan(upcoming: videos + photos, incoming: videos[5], allowIncoming: false)
         XCTAssertEqual(warm.videos.map(\.id), ["v0", "v1", "v2", "v3"], "power/thermal restriction restores the existing scroll window")
+        let burst = FeedPreloadPlan(upcoming: photos + videos, incoming: nil, allowIncoming: false, photoLimit: 6)
+        XCTAssertEqual(burst.photos.map(\.id), photos.map(\.id))
+        XCTAssertEqual(burst.videos.map(\.id), ["v0", "v1", "v2", "v3"])
         let duplicate = FeedPreloadPlan(upcoming: videos, incoming: videos[1], allowIncoming: true)
         XCTAssertEqual(duplicate.videos.map(\.id), ["v0", "v1", "v2", "v3"])
     }

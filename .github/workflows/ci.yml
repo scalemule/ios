@@ -32,6 +32,7 @@ jobs:
             -only-testing:ScaleMuleMediaTests/FeedImageDeliveryTests \
             -only-testing:ScaleMuleSocialScreensTests \
             -only-testing:ScaleMuleMediaTests/MediaPostViewsTests \
+            -only-testing:ScaleMuleMediaTests/SocialFeedModelTests/testIncomingPreparationSharesBudgetAndKeepsNearestItems \
             -only-testing:ScaleMuleMediaTests/FeedPagerTests \
             -only-testing:ScaleMuleMediaTests/AuthorizedFeedPhotosTests \
             -only-testing:ScaleMuleMediaTests/VideoHandoffTests test

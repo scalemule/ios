@@ -7,12 +7,18 @@ import ScaleMuleConnections
 import ScaleMuleRealtime
 import ScaleMulePush
 import ScaleMuleCommerce
+import ScaleMuleSocial
+import ScaleMulePhotos
+import ScaleMuleVideos
 
 /// One per app instance. Install push on the app delegate when the app uses notifications.
 @MainActor
 public final class SocialAppSession {
     public let app: ScaleMuleApp
     public let auth: ScaleMuleAuth.AuthService
+    public private(set) lazy var social = SocialService(app: app)
+    public private(set) lazy var photos = PhotosService(app: app)
+    public private(set) lazy var videos = VideosService(app: app)
     public private(set) lazy var commerce = CommerceService(app: app)
     public private(set) lazy var push = PushNotifications(app: app, defaultQuietHours: quietHours)
     private let quietHours: PushQuietHours?

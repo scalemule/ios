@@ -16,11 +16,13 @@ Add to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/scalemule/ios.git", from: "0.0.1"),
+    .package(url: "https://github.com/scalemule/ios.git", branch: "main"),
 ]
 ```
 
-Or in Xcode: File > Add Package Dependencies > enter `https://github.com/scalemule/ios`.
+In Xcode, choose File > Add Package Dependencies, enter `https://github.com/scalemule/ios.git`, choose Branch `main`, and link the `ScaleMule` product to the app target. Commit the app’s `Package.resolved` to reproduce the tested revision. For a fleet rollout, Xcode also accepts an exact commit.
+
+Building a photo or video timeline? Start with the [iOS feed integration guide](FEED-INTEGRATION.md).
 
 ## Shared iPhone screens
 
@@ -29,6 +31,7 @@ Import the umbrella product `ScaleMule` in a SwiftUI app. The shared social and 
 | Feature | SDK entry point | What the app supplies |
 |---|---|---|
 | Sign-in and account changes | `SocialAppSession.start`, `SignInButtons` | Apple and Ledvery sign-in callbacks, branding, sign-up destinations |
+| Signed-in photo and video feed | `SocialFeedScreen(session:viewerID:isVisible:)` | Signed-in viewer, tab visibility, optional branded overlay |
 | Messaging | `ChatInboxScreen`, `DirectConversationScreen`, `ChatThreadScreen` | Profile navigation, app connection policy, optional reaction palette |
 | Public avatars and profile photos | `ProfileAvatarView`, `ProfilePhotoButton` | Current account and profile service, optional custom camera |
 | Comments and post menus | `PostCommentsScreen`, `PostActionRail`, `PostManagementButtons` | Current viewer, authorized actions, reporting, share destination, optional gifts |
@@ -86,7 +89,7 @@ Apps pin a verified SDK revision and ship a new build to deliver SDK changes to 
 import ScaleMule
 
 let app = ScaleMuleApp(config: Configuration(
-    apiKey: "pk_live_your_api_key",
+    apiKey: appPublishableKey,
     environment: .production
 ))
 
@@ -398,33 +401,13 @@ A player may change to another team once in 7 days; `player()` says when (`canCh
 
 ## Photo feed (Social + Photos)
 
-A photo feed is a Social post whose `mediaIds` hold Photos ids. Every app
-gets the same feed rules from the server: everyone's `public` posts newest
-first, your own posts, and posts by accounts ScaleMule marks as spam or abuse
-visible only to their author.
+For a signed-in timeline, publish photos and videos with `MediaPostPublisher` and present the SDK screen from the authenticated branch of your app.
 
 ```swift
-let photos = PhotosService(app: app)
-let social = SocialService(app: app)
-
-// Post (sized to the connection, resumable; see Uploads below)
-let photo = await photos.upload(jpegData, filename: "now.jpg") { progress in
-    print(progress.fraction)
-}
-if case .success(let info) = photo {
-    _ = await social.createPost(content: "Ocean Beach", mediaIds: [info.id],
-                                metadata: ["width": info.width, "height": info.height])
-}
-
-// Read
-if case .success(let posts) = await social.feed(page: 1, perPage: 20) {
-    for post in posts {
-        // Fails with rawCode PhotosService.scanPendingCode for a few seconds
-        // while a new photo is checked; then returns the image bytes.
-        let image = await photos.image(id: post.mediaIds?.first ?? "", width: 1080)
-    }
-}
+SocialFeedScreen(session: session, viewerID: user.id, isVisible: showingFeed)
 ```
+
+The screen loads the first Social page and requests subsequent pages as the viewer approaches the end. It prepares neighboring images, video posters and players using the same objects as the visible cells. To add branding or use a catalog with paid posts, follow the [feed integration guide](FEED-INTEGRATION.md).
 
 ## Profile photos (Profiles)
 
@@ -635,8 +618,7 @@ await nearby.load()                                   // or .place(id:name:) for
 
 ## Full-screen feeds that scroll smoothly (Feed + Photos + Videos)
 
-Use `MediaPostFeedPager` from `ScaleMuleMediaPosts` for a Social feed or a
-creator's post viewer. Supply the posts, selection and services. The SDK chooses
+Start a standard Social timeline with `SocialFeedScreen`. Use `MediaPostFeedPager` from `ScaleMuleMediaPosts` when the app owns the list or selection, such as a creator’s post viewer. Supply the posts, selection and services. The SDK chooses
 photo sizes, decodes upcoming photos, prepares video players and posters,
 and hands them to recycled cells. The feed pauses when the scene backgrounds.
 Pass the screen's visibility when a sheet or tab covers the feed.
@@ -686,7 +668,7 @@ distributing the app. The frame check measures black intervals at 30 fps.
 
 ```sh
 python3 Tools/check_feed_grant.py "$GRANT_URL" --photo-id "$EXPECTED_PHOTO_ID"
-python3 Tools/check_feed_frames.py Feed.xcresult 'FeedTests/testLiveSwipes()' --require-device --swipes 12 --directions UUUUUUDDDDDD
+python3 Tools/check_feed_frames.py Feed.xcresult 'FeedTests/testLiveSwipes()' --require-device --swipes 12 --directions UUUUUUDDDDDD --max-blank-ms 0
 ```
 
 For a scrolling directory of map places, keep its card layout. Give the guide's
