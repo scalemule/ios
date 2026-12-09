@@ -56,7 +56,7 @@ let package = Package(
         .target(name: "ScaleMuleProfiles", dependencies: ["ScaleMuleCore", "ScaleMuleAuth", "ScaleMuleStorage", "ScaleMulePhotos", "ScaleMuleMediaEditing", "ScaleMuleLeaderboard"], path: "Sources/ScaleMuleProfiles"),
         .target(name: "ScaleMuleMediaPosts", dependencies: ["ScaleMuleCore", "ScaleMuleSocial", "ScaleMulePhotos", "ScaleMuleVideos", "ScaleMuleMediaQueue", "ScaleMuleLocation", "ScaleMuleProfiles", "ScaleMuleFeed"], path: "Sources/ScaleMuleMediaPosts", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleRealtime", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleRealtime"),
-        .target(name: "ScaleMuleChat", dependencies: ["ScaleMuleCore", "ScaleMuleRealtime"], path: "Sources/ScaleMuleChat"),
+        .target(name: "ScaleMuleChat", dependencies: ["ScaleMuleCore", "ScaleMuleRealtime", "ScaleMuleSafety"], path: "Sources/ScaleMuleChat"),
         .target(name: "ScaleMuleConnections", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleConnections"),
         .target(name: "ScaleMuleCommunityMaps", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleCommunityMaps"),
         .target(name: "ScaleMuleLeaderboard", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleLeaderboard"),

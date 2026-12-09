@@ -454,3 +454,37 @@ final class ChatModelsTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 }
+
+extension ChatModelsTests {
+    func testOfficialRoomReloadsModeratedHistoryOnReconnectWithoutOpeningDirectChat() async throws {
+        let room = CommunityRoom(id: try XCTUnwrap(UUID(uuidString: c1)), slug: "bay-area", title: "Bay Area")
+        let model = ChatThreadModel(room: room, myUserId: me, chat: chat(), realtime: nil)
+        pageJSON = #"{"messages":[{"id":"old","content":"Withdrawn","sender_id":"reader","message_type":"text"}]}"#
+        await model.start()
+        XCTAssertEqual(model.messages.map(\.id), ["old"])
+        pageJSON = #"{"messages":[{"id":"current","content":"Still visible","sender_id":"reader","message_type":"text"}]}"#
+        await model.catchUp()
+        XCTAssertEqual(model.messages.map(\.id), ["current"])
+        XCTAssertFalse(seen.contains("POST /conversations"))
+        XCTAssertFalse(seen.contains(where: { $0.contains("read-status") }))
+        model.stop()
+        XCTAssertTrue(model.messages.isEmpty)
+    }
+}
+
+extension ChatModelsTests {
+    func testCommunityAbuseReportGoesToTheModerationQueue() async throws {
+        let room = CommunityRoom(id: try XCTUnwrap(UUID(uuidString: c1)), slug: "zenmath", title: "ZenMath")
+        let model = ChatThreadModel(room: room, myUserId: me, chat: chat(), realtime: nil)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/flagcontent/flags")
+            let body = self.bodyJSON(request)
+            XCTAssertEqual(body?["content_type"] as? String, "message")
+            XCTAssertEqual(body?["category"] as? String, "hate_speech")
+            XCTAssertEqual(body?["reporter_id"] as? String, self.me)
+            return TestFixtures.envelopedResponse(json: #"{"id":"flag","content_type":"message","content_id":"msg","category":"hate_speech","status":"pending"}"#)
+        }
+        let reported = await model.report(ChatMessage(id: "msg", content: "test", senderId: them, createdAt: ""), reason: .hate)
+        XCTAssertTrue(reported)
+    }
+}
