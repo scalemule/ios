@@ -27,6 +27,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
     private let isVisible: Bool
     private let preparationRevision: String?
     private let maximumZoom: CGFloat
+    private let lookaheadPolicy: FeedLookahead
     private let activate: (Item?) -> Void
     private let prepare: ([Item]) -> Void
     private let cancel: () -> Void
@@ -41,6 +42,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
 
     public init(items: [Item], activeID: Binding<Item.ID?>, isVisible: Bool = true,
                 preparationRevision: String? = nil, maximumZoom: CGFloat = 4,
+                lookaheadPolicy: FeedLookahead = .forwardOnly,
                 activate: @escaping (Item?) -> Void, prepare: @escaping ([Item]) -> Void,
                 cancel: @escaping () -> Void, onNearEnd: @escaping () -> Void = {},
                 onRefresh: (() async -> Void)? = nil, onZoom: @escaping (Item) -> Void = { _ in },
@@ -50,6 +52,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
         self.isVisible = isVisible
         self.preparationRevision = preparationRevision
         self.maximumZoom = maximumZoom
+        self.lookaheadPolicy = lookaheadPolicy
         self.activate = activate
         self.prepare = prepare
         self.cancel = cancel
@@ -60,7 +63,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
     }
 
     public var body: some View {
-        FeedPager(items: items, activeID: $activeID, lookahead: 8, maximumZoom: maximumZoom,
+        FeedPager(items: items, activeID: $activeID, lookahead: 8, lookaheadPolicy: lookaheadPolicy, maximumZoom: maximumZoom,
                   onUpcoming: { if preparing { prepare($0) } },
                   onActiveChanged: { if preparing { activate($0) } },
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { item, selected in
@@ -83,7 +86,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
         guard !items.isEmpty else { cancel(); return }
         let index = items.firstIndex { $0.id == activeID } ?? 0
         activate(items[index])
-        prepare(Array(items.dropFirst(index + 1).prefix(8)))
+        prepare(lookaheadPolicy.items(in: items, at: index, limit: 8))
     }
 }
 
@@ -155,7 +158,7 @@ public struct MediaPostFeedPager<Content: View>: View {
     public var body: some View {
         MediaFeedPager(items: items, activeID: $activeID, isVisible: isVisible,
                        preparationRevision: incoming?.id, maximumZoom: maximumZoom,
-                       activate: preparation.activate, prepare: { if prefetchEnabled { preparation.prepare($0, incoming: incoming, videos: videos) } },
+                       lookaheadPolicy: .bothDirections, activate: preparation.activate, prepare: { if prefetchEnabled { preparation.prepare($0, incoming: incoming, videos: videos) } },
                        cancel: preparation.cancel, onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { post, active in
             content(post, active).environment(\.feedVideoPreloader, preparation.players)
         }

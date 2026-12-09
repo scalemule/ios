@@ -50,7 +50,7 @@ public struct FeedPreparationSource {
 @MainActor
 public final class AuthorizedMediaFeed: ObservableObject {
     @Published public var isVisible = false
-    private let photos = AuthorizedFeedPhotos()
+    private let photos = AuthorizedFeedPhotos(renewalCount: 2)
     private let players: VideoPreloader
     private var photoChanges: AnyCancellable?
     private struct VideoGrant { let id: String; let expires: ContinuousClock.Instant }
@@ -102,11 +102,11 @@ public final class AuthorizedMediaFeed: ObservableObject {
                         self?.removeGrant(code, videos: source.videos)
                     }
                     try? await Task.sleep(until: expires - .seconds(5), clock: .continuous)
-                    if self?.upcoming.first != code {
+                    if self?.upcoming.prefix(2).contains(code) != true {
                         try? await Task.sleep(until: expires, clock: .continuous)
                     }
                     if Task.isCancelled { expiry.cancel(); return }
-                    if self?.upcoming.first != code { expiry.cancel(); break }
+                    if self?.upcoming.prefix(2).contains(code) != true { expiry.cancel(); break }
                 }
                 if !Task.isCancelled { self?.removeGrant(code, videos: source.videos) }
             }
@@ -153,7 +153,7 @@ public extension MediaFeedPager {
          onZoom: @escaping (Item) -> Void = { _ in },
          @ViewBuilder content: @escaping (Item, Bool) -> Content) {
         self.init(items: items, activeID: activeID, isVisible: isVisible, preparationRevision: preparationRevision,
-                  maximumZoom: maximumZoom, activate: { preparation.activate($0.flatMap(reference)) },
+                  maximumZoom: maximumZoom, lookaheadPolicy: .bothDirections, activate: { preparation.activate($0.flatMap(reference)) },
                   prepare: { preparation.prepare($0.compactMap(reference), using: source) }, cancel: preparation.cancel,
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom, content: content)
     }

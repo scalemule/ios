@@ -21,18 +21,20 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private var upcoming = [FeedPhotoReference]()
     private var current: FeedPhotoReference?
     private var authorizationAvailable: Bool
+    private let renewalCount: Int
     private let lifetime: Duration
 
     private let now: @MainActor () -> ContinuousClock.Instant
 
-    public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15)) {
-        self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, now: { .now })
+    public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15), renewalCount: Int = 1) {
+        self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, renewalCount: renewalCount, now: { .now })
     }
 
-    init(authorizationAvailable: Bool, lifetime: Duration, now: @escaping @MainActor () -> ContinuousClock.Instant) {
+    init(authorizationAvailable: Bool, lifetime: Duration, renewalCount: Int = 1, now: @escaping @MainActor () -> ContinuousClock.Instant) {
         self.now = now
         self.authorizationAvailable = authorizationAvailable
         self.lifetime = lifetime
+        self.renewalCount = min(3, max(1, renewalCount))
     }
 
     public func enableAuthorization(authorize: @escaping Authorize, load: @escaping Load) {
@@ -81,7 +83,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         }
     }
 
-    // Renew just the nearest upcoming photo while the viewer reads the current post.
+    // Keep the immediate swipe targets authorized while the viewer reads the current post.
     // Expiry runs independently so a stalled or denied check cannot extend a grant.
     private func maintain(_ image: UIImage, for ref: FeedPhotoReference,
                           until firstExpiry: ContinuousClock.Instant, authorize: @escaping Authorize) async {
@@ -96,11 +98,11 @@ public final class AuthorizedFeedPhotos: ObservableObject {
             }
             defer { expiry.cancel() }
             try? await Task.sleep(until: expires - lifetime / 3, clock: .continuous)
-            if upcoming.first != ref {
+            if !upcoming.prefix(renewalCount).contains(ref) {
                 try? await Task.sleep(until: expires, clock: .continuous)
             }
             guard !Task.isCancelled else { return }
-            guard upcoming.first == ref, await authorize(ref) == ref.photoID else {
+            guard upcoming.prefix(renewalCount).contains(ref), await authorize(ref) == ref.photoID else {
                 if !Task.isCancelled { frames[ref] = nil }
                 return
             }

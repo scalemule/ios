@@ -2,6 +2,28 @@
 import SwiftUI
 import UIKit
 
+/// Priority order within a fixed preparation budget. Media feeds warm the two adjacent
+/// pages first, giving the user's direction of travel the first slot at each distance.
+public enum FeedLookahead: Sendable {
+    case forwardOnly
+    case bothDirections
+
+    public func items<Element>(in items: [Element], at index: Int, limit: Int, movingBackward: Bool = false) -> [Element] {
+        guard items.indices.contains(index), limit > 0 else { return [] }
+        if self == .forwardOnly { return Array(items.dropFirst(index + 1).prefix(limit)) }
+        var result = [Element]()
+        var distance = 1
+        while distance < items.count && result.count < limit {
+            let step = movingBackward ? -distance : distance
+            for neighbor in [index + step, index - step] where items.indices.contains(neighbor) && result.count < limit {
+                result.append(items[neighbor])
+            }
+            distance += 1
+        }
+        return result
+    }
+}
+
 /// A full-screen, vertically paging feed (TikTok, Reels, Shorts) built on
 /// `UICollectionView`: only the cells near the screen exist and they are
 /// reused, so memory stays flat however far people scroll. SwiftUI draws
@@ -23,6 +45,7 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
     /// The post on screen. Set it to scroll there (for example to the top).
     @Binding public var activeID: Item.ID?
     /// How many posts past the one on screen `onUpcoming` reports.
+    public var lookaheadPolicy: FeedLookahead
     public var lookahead: Int
     /// `onNearEnd` is called this many posts before the end, so the next
     /// page is there before anyone reaches it.
@@ -47,6 +70,7 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
         items: [Item],
         activeID: Binding<Item.ID?>,
         lookahead: Int = 4,
+        lookaheadPolicy: FeedLookahead = .forwardOnly,
         loadMoreDistance: Int = 8,
         maximumZoom: CGFloat = 1,
         onUpcoming: @escaping ([Item]) -> Void = { _ in },
@@ -58,6 +82,7 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
     ) {
         self.items = items
         _activeID = activeID
+        self.lookaheadPolicy = lookaheadPolicy
         self.lookahead = lookahead
         self.loadMoreDistance = loadMoreDistance
         self.maximumZoom = maximumZoom
@@ -108,6 +133,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     private var order: [Item.ID] = []
     private var active: Item.ID?
     private let activity = FeedActivity<Item.ID>()
+    private var movingBackward = false
     private var lastUpcoming: [Item.ID] = []
     private var lastPublishedActive: Item.ID?
     private var pinch: UIPinchGestureRecognizer?
@@ -227,6 +253,10 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func setActive(_ id: Item.ID?) {
         guard id != active else { return }
+        if pager.lookaheadPolicy == .bothDirections, let old = active.flatMap(order.firstIndex(of:)),
+           let new = id.flatMap(order.firstIndex(of:)) {
+            movingBackward = new < old
+        } else { movingBackward = false }
         active = id
         activity.activeID = id
         pager.onActiveChanged(id.flatMap { itemsByID[$0] })
@@ -243,7 +273,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func reportUpcoming() {
         guard let active, let index = order.firstIndex(of: active) else { return }
-        let next = Array(order.dropFirst(index + 1).prefix(pager.lookahead))
+        let next = pager.lookaheadPolicy.items(in: order, at: index, limit: pager.lookahead, movingBackward: movingBackward)
         if next != lastUpcoming {
             lastUpcoming = next
             pager.onUpcoming(next.compactMap { itemsByID[$0] })

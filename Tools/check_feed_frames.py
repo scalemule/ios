@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("result")
 parser.add_argument("test", help="XCTest identifier, e.g. FeedTests/testLiveSwipes()")
 parser.add_argument("--swipes", type=int, default=6)
+parser.add_argument("--directions", help="Expected swipe sequence, e.g. UUUUUUDDDDDD")
 parser.add_argument("--require-device", action="store_true")
 parser.add_argument("--max-blank-ms", type=int, default=250)
 args = parser.parse_args()
@@ -34,14 +35,18 @@ activity = json.loads(subprocess.check_output(
 
 def swipes(rows):
     for row in rows:
-        if row.get("title", "").startswith("Swipe up "):
-            yield row["startTime"]
+        title = row.get("title", "")
+        if title.startswith(("Swipe up ", "Swipe down ")):
+            yield row["startTime"], "U" if title.startswith("Swipe up ") else "D"
         yield from swipes(row.get("childActivities", []))
 
 runs = activity["testRuns"]
 if len(runs) != 1:
     raise SystemExit("Select one test run on one device.")
-times = list(swipes(runs[0]["activities"]))
+events = list(swipes(runs[0]["activities"]))
+times = [stamp for stamp, _ in events]
+if args.directions and args.directions != "".join(direction for _, direction in events):
+    raise SystemExit("The recorded swipe directions do not match the required sequence.")
 if len(times) != args.swipes:
     raise SystemExit(f"Expected {args.swipes} swipes, found {len(times)}.")
 with tempfile.TemporaryDirectory() as folder:
@@ -76,6 +81,6 @@ for index, timestamp in enumerate(times):
     runs = [sum(1 for _ in group) for blank, group in itertools.groupby(interval) if blank]
     duration = round(1000 * max(runs, default=0) / 30)
     worst = max(worst, duration)
-    print(f"Swipe {index + 1}: {duration} ms longest blank interval")
+    print(f"Swipe {index + 1} ({events[index][1]}): {duration} ms longest blank interval")
 if worst > args.max_blank_ms:
     raise SystemExit(f"Feed exceeded {args.max_blank_ms} ms.")
