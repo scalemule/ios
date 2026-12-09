@@ -82,8 +82,10 @@ public final class AuthorizedMediaFeed: ObservableObject {
     public func prepare(_ references: [FeedMediaReference], using source: FeedPreparationSource) {
         let photoRefs = references.compactMap(\.photo)
         let device = ProcessInfo.processInfo
-        let extend = rapidSwipes && !device.isLowPowerModeEnabled && device.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
-        photos.prepare(photoRefs, limit: extend ? 6 : 3, authorize: { ref in
+        let constrained = device.isLowPowerModeEnabled || device.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        // Cover the first quick swipes while there is still too little history to detect a burst.
+        let photoLimit = constrained ? 3 : (rapidSwipes ? 6 : 4)
+        photos.prepare(photoRefs, limit: photoLimit, authorize: { ref in
             guard let grant = await source.authorize(ref.postID), grant.videoId == nil else { return nil }
             return grant.photoId
         }, load: source.loadPublicPhoto)
