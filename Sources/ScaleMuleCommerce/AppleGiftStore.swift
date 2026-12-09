@@ -27,6 +27,12 @@ public final class AppleGiftStore: ObservableObject {
     @Published public private(set) var pendingTransactions: Set<UInt64> = []
     @Published public private(set) var message: String?
     @Published public private(set) var fulfillmentRevision = 0
+    /// A person is opening Apple's purchase sheet. This does not establish a sale.
+    public var onCheckoutStarted: ((StoreCreditOffer, CommerceEnvironment) -> Void)?
+    /// A verified Apple transaction matched a credited wallet entry, including during recovery.
+    /// Consumers should deduplicate by purchase ID and select their reporting environment.
+    /// The optional price and ISO currency are Apple's monetary values, distinct from wallet credits.
+    public var onPurchaseCredited: ((AppleCreditPurchase, Decimal?, String?) -> Void)?
     @Published public private(set) var enabled = false
     @Published public private(set) var needsAppStoreConnection = false
     public let commerce: CommerceService
@@ -272,6 +278,7 @@ public final class AppleGiftStore: ObservableObject {
         isPurchasing = true; message = nil
         defer { if generation == run { isPurchasing = false } }
         do {
+            onCheckoutStarted?(offer, walletEnvironment)
             let result = try await offer.product.purchase(options: [.appAccountToken(token)])
             guard generation == run else { return false }
             switch result {
@@ -320,6 +327,9 @@ public final class AppleGiftStore: ObservableObject {
                   environment == nil || environment == transactionEnvironment else {
                 message = "Your purchase is saved. Credits are still being confirmed; you can retry without buying again."
                 return false
+            }
+            if purchase.status == "credited" {
+                onPurchaseCredited?(purchase, transaction.price, transaction.currency?.identifier)
             }
             await transaction.finish()
             guard generation == run else { return false }
