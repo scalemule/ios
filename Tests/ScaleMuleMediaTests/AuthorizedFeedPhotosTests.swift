@@ -1,6 +1,8 @@
 #if os(iOS)
 import UIKit
 import XCTest
+import ScaleMuleTestHelpers
+import ScaleMuleVideos
 @testable import ScaleMuleMediaPosts
 
 @MainActor
@@ -85,6 +87,29 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         renewal?.resume(returning: nil)
         await Task.yield()
         XCTAssertNil(window.image(for: post))
+    }
+
+    func testCustomFeedStartsImmediatelyAndRequiresOneMatchingGrant() async throws {
+        let (app, _) = createTestClient()
+        let window = AuthorizedMediaFeed()
+        defer { window.cancel() }
+        let image = UIImage()
+        let denied = FeedPhotoReference(postID: "ambiguous", photoID: "private")
+        let video = UUID().uuidString
+        let completed = expectation(description: "both ambiguous responses checked")
+        completed.expectedFulfillmentCount = 2
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { code in
+            if code == self.post.postID { return FeedMediaGrant(photoId: self.post.photoID) }
+            completed.fulfill()
+            return FeedMediaGrant(photoId: denied.photoID, videoId: video)
+        }, loadPublicPhoto: { _ in image })
+        window.prepare([.photo(post), .photo(denied), .video(postID: "movie")], using: source)
+        await fulfillment(of: [completed], timeout: 2)
+        try await waitFor { window.photo(for: self.post) === image }
+        XCTAssertNil(window.photo(for: denied))
+        XCTAssertNil(window.posterID(for: "movie"))
+        window.cancel()
+        XCTAssertNil(window.photo(for: post))
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {
