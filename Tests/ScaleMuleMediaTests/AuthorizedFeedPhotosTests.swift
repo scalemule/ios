@@ -52,6 +52,41 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
     }
 
+    func testNearestFrameRenewsAcrossAnIdlePauseWithoutReloadingBytes() async throws {
+        let window = AuthorizedFeedPhotos(lifetime: .milliseconds(300))
+        defer { window.cancel() }
+        let image = UIImage()
+        let farther = FeedPhotoReference(postID: "farther", photoID: "other")
+        var checks = [FeedPhotoReference: Int]()
+        var loads = 0
+        window.prepare([post, farther], authorize: { ref in
+            checks[ref, default: 0] += 1
+            return ref.photoID
+        }, load: { _ in loads += 1; return image })
+        try await waitFor { checks[self.post, default: 0] >= 3 }
+        XCTAssertTrue(window.image(for: post) === image)
+        XCTAssertNil(window.image(for: farther))
+        XCTAssertEqual(checks[farther], 1)
+        XCTAssertEqual(loads, 2)
+    }
+
+    func testStalledRenewalExpiresAndDenialDoesNotRestoreTheFrame() async throws {
+        let window = AuthorizedFeedPhotos(lifetime: .milliseconds(200))
+        defer { window.cancel() }
+        var renewal: CheckedContinuation<String?, Never>?
+        var checks = 0
+        window.prepare([post], authorize: { ref in
+            checks += 1
+            if checks == 1 { return ref.photoID }
+            return await withCheckedContinuation { renewal = $0 }
+        }, load: { _ in UIImage() })
+        try await waitFor { renewal != nil }
+        try await waitFor { window.image(for: self.post) == nil }
+        renewal?.resume(returning: nil)
+        await Task.yield()
+        XCTAssertNil(window.image(for: post))
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition(), .now < deadline { try await Task.sleep(for: .milliseconds(5)) }

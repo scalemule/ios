@@ -76,10 +76,35 @@ public final class AuthorizedFeedPhotos: ObservableObject {
                 guard await authorize(ref) == ref.photoID, !Task.isCancelled else { return }
                 let expires = now().advanced(by: lifetime)
                 guard let image = await bytes, !Task.isCancelled, now() < expires else { return }
-                frames[ref] = Frame(image: image, expires: expires)
-                try? await Task.sleep(until: expires, clock: .continuous)
-                if !Task.isCancelled { frames[ref] = nil }
+                await maintain(image, for: ref, until: expires, authorize: authorize)
             }
+        }
+    }
+
+    // Renew just the nearest upcoming photo while the viewer reads the current post.
+    // Expiry runs independently so a stalled or denied check cannot extend a grant.
+    private func maintain(_ image: UIImage, for ref: FeedPhotoReference,
+                          until firstExpiry: ContinuousClock.Instant, authorize: @escaping Authorize) async {
+        var expires = firstExpiry
+        while !Task.isCancelled {
+            frames[ref] = Frame(image: image, expires: expires)
+            let deadline = expires
+            let expiry = Task { [weak self] in
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled, self?.frames[ref]?.expires == deadline else { return }
+                self?.frames[ref] = nil
+            }
+            defer { expiry.cancel() }
+            try? await Task.sleep(until: expires - lifetime / 3, clock: .continuous)
+            if upcoming.first != ref {
+                try? await Task.sleep(until: expires, clock: .continuous)
+            }
+            guard !Task.isCancelled else { return }
+            guard upcoming.first == ref, await authorize(ref) == ref.photoID else {
+                if !Task.isCancelled { frames[ref] = nil }
+                return
+            }
+            expires = now().advanced(by: lifetime)
         }
     }
 
