@@ -14,6 +14,8 @@ public struct ProfilePhotoButton<Camera: View>: View {
     let showsActions: Bool
     let identifier: String
     let menu: Bool
+    /// Keep capture and editing inside one cover. The supplied camera must
+    /// call its capture callback without dismissing itself.
     let cameraKeepsPresentation: Bool
     let photos: PhotosService
     let currentUser: () -> AuthUser?
@@ -143,29 +145,12 @@ public struct ProfilePhotoButton<Camera: View>: View {
             guard !cameraKeepsPresentation else { return }
             guard let image = captured else { return }
             captured = nil
-            // Camera photos can be edited as captured. PhotoRenderer prepares
-            // the screen preview after presentation, so a full-size rescale
-            // must not hold the editor closed after the shutter.
-            guard let owner = currentUser()?.id else { return }
-            #if DEBUG
-            print("PROFILE_PHOTO camera dismissed \(Date().timeIntervalSince1970) size=\(image.size)")
-            #endif
-            // Give SwiftUI one turn to finish tearing down the camera cover
-            // before presenting another cover from the same parent.
-            DispatchQueue.main.async {
-                guard currentUser()?.id == owner else { return }
-                draft = Draft(image: image, owner: owner)
-            }
+            load { await ProfilePhotoWorkshop.shared.open(image) }
         }) {
             if cameraKeepsPresentation {
                 InlineProfileCameraFlow(camera: camera, currentUser: currentUser, save: save)
             } else {
-                camera { image in
-                    captured = image
-                    #if DEBUG
-                    print("PROFILE_PHOTO camera callback \(Date().timeIntervalSince1970) size=\(String(describing: image?.size))")
-                    #endif
-                }
+                camera { captured = $0 }
             }
         }
         .fullScreenCover(item: $draft) { photo in
@@ -178,11 +163,6 @@ public struct ProfilePhotoButton<Camera: View>: View {
                 return nil
             }
             .preferredColorScheme(.dark)
-            .onAppear {
-                #if DEBUG
-                print("PROFILE_PHOTO editor appeared \(Date().timeIntervalSince1970)")
-                #endif
-            }
         }
         .confirmationDialog("Remove your profile photo?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Remove Photo", role: .destructive) {
@@ -344,24 +324,10 @@ private struct InlineProfileCameraFlow<Camera: View>: View {
                     return nil
                 }
                 .preferredColorScheme(.dark)
-                .onAppear {
-                    #if DEBUG
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.editor")
-                    UserDefaults.standard.synchronize()
-                    #endif
-                }
             } else {
                 camera { image in
                     guard let image, let owner = currentUser()?.id else { dismiss(); return }
-                    #if DEBUG
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.callback")
-                    UserDefaults.standard.synchronize()
-                    #endif
                     captured = Draft(image: image, owner: owner)
-                    #if DEBUG
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.inlineEditorSet")
-                    UserDefaults.standard.synchronize()
-                    #endif
                 }
             }
         }
