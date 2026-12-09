@@ -154,6 +154,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     private var active: Item.ID?
     private let activity = FeedActivity<Item.ID>()
     private var movingBackward = false
+    private var justReversed = false
     private var lastUpcoming: [Item.ID] = []
     private var lastPublishedActive: Item.ID?
     private var pinch: UIPinchGestureRecognizer?
@@ -275,8 +276,13 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
         guard id != active else { return }
         if pager.lookaheadPolicy != .forwardOnly, let old = active.flatMap(order.firstIndex(of:)),
            let new = id.flatMap(order.firstIndex(of:)) {
-            movingBackward = new < old
-        } else { movingBackward = false }
+            let backward = new < old
+            justReversed = abs(new - old) == 1 && backward != movingBackward
+            movingBackward = backward
+        } else {
+            justReversed = false
+            movingBackward = false
+        }
         active = id
         activity.activeID = id
         pager.onActiveChanged(id.flatMap { itemsByID[$0] })
@@ -293,7 +299,10 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func reportUpcoming() {
         guard let active, let index = order.firstIndex(of: active) else { return }
-        let next = pager.lookaheadPolicy.items(in: order, at: index, limit: pager.lookahead, movingBackward: movingBackward)
+        // A fast drag can cross the paging midpoint twice before settling.
+        // Keep some runway on both sides until a second page confirms the turn.
+        let policy: FeedLookahead = pager.lookaheadPolicy == .directionOfTravel && justReversed ? .bothDirections : pager.lookaheadPolicy
+        let next = policy.items(in: order, at: index, limit: pager.lookahead, movingBackward: movingBackward)
         if next != lastUpcoming {
             lastUpcoming = next
             pager.onUpcoming(next.compactMap { itemsByID[$0] })
