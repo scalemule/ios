@@ -144,10 +144,15 @@ public struct ProfilePhotoButton<Camera: View>: View {
             // the screen preview after presentation, so a full-size rescale
             // must not hold the editor closed after the shutter.
             guard let owner = currentUser()?.id else { return }
-            draft = Draft(image: image, owner: owner)
             #if DEBUG
             print("PROFILE_PHOTO camera dismissed \(Date().timeIntervalSince1970) size=\(image.size)")
             #endif
+            // Give SwiftUI one turn to finish tearing down the camera cover
+            // before presenting another cover from the same parent.
+            DispatchQueue.main.async {
+                guard currentUser()?.id == owner else { return }
+                draft = Draft(image: image, owner: owner)
+            }
         }) {
             camera { image in
                 captured = image
