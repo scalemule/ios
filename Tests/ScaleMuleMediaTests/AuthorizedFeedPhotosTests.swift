@@ -1,7 +1,7 @@
 #if os(iOS)
 import UIKit
 import XCTest
-import ScaleMuleMediaPosts
+@testable import ScaleMuleMediaPosts
 
 @MainActor
 final class AuthorizedFeedPhotosTests: XCTestCase {
@@ -29,7 +29,9 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
     }
 
     func testCapabilityExpiryAndDenialKeepPrefetchedBytesOffscreen() async throws {
-        let window = AuthorizedFeedPhotos(authorizationAvailable: false, lifetime: .milliseconds(80))
+        var clock = ContinuousClock.now
+        let lifetime = Duration.seconds(600)
+        let window = AuthorizedFeedPhotos(authorizationAvailable: false, lifetime: lifetime, now: { clock })
         defer { window.cancel() }
         let image = UIImage()
         let loaded = expectation(description: "public rendition decoded")
@@ -39,7 +41,11 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
         window.enableAuthorization(authorize: { $0.photoID }, load: { _ in image })
         try await waitFor { window.image(for: self.post) === image }
-        try await waitFor { window.image(for: self.post) == nil }
+        // Check the exact authorization boundary even when the host has suspended the process.
+        clock = clock.advanced(by: lifetime - .nanoseconds(1))
+        XCTAssertTrue(window.image(for: post) === image)
+        clock = clock.advanced(by: .nanoseconds(1))
+        XCTAssertNil(window.image(for: post))
         let denied = expectation(description: "server returned a different rendition")
         window.prepare([post], authorize: { _ in denied.fulfill(); return "changed" }, load: { _ in image })
         await fulfillment(of: [denied], timeout: 2)
