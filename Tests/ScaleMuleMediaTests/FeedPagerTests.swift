@@ -390,6 +390,15 @@ final class FeedPagerTests: XCTestCase {
         XCTAssertEqual(FeedLookahead.forwardOnly.items(in: items, at: 4, limit: 3, movingBackward: true), [5, 6, 7])
     }
 
+    func testTravelWindowWarmsFiveForwardAndKeepsThePreviousPostAtPageBoundaries() {
+        let posts = Array(0..<30)
+        let policy = FeedLookahead.directionOfTravel
+        XCTAssertEqual(policy.items(in: posts, at: 20, limit: 6), [21, 19, 22, 23, 24, 25])
+        XCTAssertEqual(policy.items(in: posts, at: 20, limit: 6, movingBackward: true), [19, 21, 18, 17, 16, 15])
+        XCTAssertEqual(policy.items(in: posts, at: 28, limit: 6), [29, 27, 26, 25, 24, 23])
+        XCTAssertEqual(policy.items(in: posts, at: 0, limit: 3), [1, 2, 3])
+    }
+
     @MainActor
     func testFastScrollingAdvancesPreparationBeforeDecelerationEndsAndDoesNotEchoScrollBack() async throws {
         var active: Int?

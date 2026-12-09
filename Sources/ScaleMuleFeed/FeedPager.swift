@@ -7,10 +7,30 @@ import UIKit
 public enum FeedLookahead: Sendable {
     case forwardOnly
     case bothDirections
+    /// Reserve the immediately preceding page for a reversal, then favor the direction of travel.
+    case directionOfTravel
 
     public func items<Element>(in items: [Element], at index: Int, limit: Int, movingBackward: Bool = false) -> [Element] {
         guard items.indices.contains(index), limit > 0 else { return [] }
         if self == .forwardOnly { return Array(items.dropFirst(index + 1).prefix(limit)) }
+        if self == .directionOfTravel {
+            let step = movingBackward ? -1 : 1
+            var result = [Element]()
+            func append(_ offset: Int) {
+                let neighbor = index + offset
+                if result.count < limit, items.indices.contains(neighbor) { result.append(items[neighbor]) }
+            }
+            append(step)
+            append(-step)
+            for direction in [step, -step] {
+                var offset = 2 * direction
+                while result.count < limit, items.indices.contains(index + offset) {
+                    append(offset)
+                    offset += direction
+                }
+            }
+            return result
+        }
         var result = [Element]()
         var distance = 1
         while distance < items.count && result.count < limit {
@@ -253,7 +273,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     private func setActive(_ id: Item.ID?) {
         guard id != active else { return }
-        if pager.lookaheadPolicy == .bothDirections, let old = active.flatMap(order.firstIndex(of:)),
+        if pager.lookaheadPolicy != .forwardOnly, let old = active.flatMap(order.firstIndex(of:)),
            let new = id.flatMap(order.firstIndex(of:)) {
             movingBackward = new < old
         } else { movingBackward = false }

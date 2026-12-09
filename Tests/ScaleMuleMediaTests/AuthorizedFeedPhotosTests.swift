@@ -145,6 +145,23 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
     }
 
+    func testExpandedPhotoWindowCapsGrantsAndDropsDistantFramesWhenItShrinks() async throws {
+        let window = AuthorizedFeedPhotos()
+        defer { window.cancel() }
+        let refs = (0..<8).map { FeedPhotoReference(postID: "post-\($0)", photoID: "photo-\($0)") }
+        let image = UIImage()
+        var checked = Set<String>()
+        let authorize: AuthorizedFeedPhotos.Authorize = { ref in
+            checked.insert(ref.postID)
+            return ref.photoID
+        }
+        window.prepare([refs[0]] + refs, limit: 10, authorize: authorize, load: { _ in image })
+        try await waitFor { refs.prefix(6).allSatisfy { window.image(for: $0) === image } }
+        XCTAssertEqual(checked, Set(refs.prefix(6).map(\.postID)))
+        window.prepare(refs, limit: 3, authorize: authorize, load: { _ in image })
+        XCTAssertTrue(refs.dropFirst(3).allSatisfy { window.image(for: $0) == nil })
+    }
+
     func testCustomFeedStartsImmediatelyAndRequiresOneMatchingGrant() async throws {
         let (app, _) = createTestClient()
         let window = AuthorizedMediaFeed()
