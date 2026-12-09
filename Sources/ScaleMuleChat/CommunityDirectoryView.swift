@@ -78,9 +78,8 @@ public struct CommunityRoomWebLink<Label: View>: View {
     }
 
     public var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let website { Link(destination: website, label: label) }
-            else { Color.clear.frame(height: 0).accessibilityHidden(true) }
         }.task(id: directory.absoluteString + "#" + slug) {
             website = nil
             let catalog = try? await CommunityDirectory.load(from: directory)
