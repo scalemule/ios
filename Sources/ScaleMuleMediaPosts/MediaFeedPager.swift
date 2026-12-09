@@ -118,10 +118,12 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
 private final class PostPreparation: ObservableObject {
     let photos: PhotoPrefetcher
     let players = VideoPreloader()
+    private var lookahead = FeedPhotoLookahead<String>()
     var activePhoto: String?
     init(photos: PhotosService) { self.photos = PhotoPrefetcher(photos: photos) }
 
     func activate(_ post: MediaPost?) {
+        lookahead.activate(post?.id)
         activePhoto = post?.isVideo == false ? post?.mediaId : nil
         players.activate(post?.isVideo == true ? post?.mediaId : nil)
     }
@@ -129,13 +131,15 @@ private final class PostPreparation: ObservableObject {
     func prepare(_ posts: [MediaPost], incoming: MediaPost?, videos: VideosService) {
         let device = ProcessInfo.processInfo
         let plan = FeedPreloadPlan(upcoming: posts, incoming: incoming,
-                                   allowIncoming: !device.isLowPowerModeEnabled && device.thermalState == .nominal)
+                                   allowIncoming: !device.isLowPowerModeEnabled && device.thermalState == .nominal,
+                                   photoLimit: lookahead.photoLimit)
         photos.prefetch(plan.photos.map { ($0.mediaId, RemotePhotoView.requestWidth(wide: $0.isLandscape)) },
                         preserving: activePhoto)
         players.preload(plan.videos.map(\.mediaId), videos: videos)
     }
 
     func cancel() {
+        lookahead = FeedPhotoLookahead()
         activePhoto = nil
         photos.cancelAll()
         players.clear()
@@ -182,7 +186,10 @@ public struct MediaPostFeedPager<Content: View>: View {
     public var body: some View {
         MediaFeedPager(items: items, activeID: $activeID, isVisible: isVisible,
                        preparationRevision: incoming?.id, maximumZoom: maximumZoom,
-                       lookaheadPolicy: .bothDirections, activate: preparation.activate, prepare: { if prefetchEnabled { preparation.prepare($0, incoming: incoming, videos: videos) } },
+                       lookaheadPolicy: .directionOfTravel, activate: preparation.activate,
+                       prepare: { posts in
+                           if prefetchEnabled { preparation.prepare(posts, incoming: incoming, videos: videos) }
+                       },
                        cancel: preparation.cancel, onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { post, active in
             content(post, active).environment(\.feedVideoPreloader, preparation.players)
         }

@@ -145,6 +145,19 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: post))
     }
 
+    func testPhotoBudgetTracksDistinctSelectionsAndResourcePressure() {
+        var window = FeedPhotoLookahead<String>()
+        let start = ContinuousClock.now
+        window.activate("first", at: start)
+        window.activate("first", at: start + .milliseconds(50))
+        XCTAssertEqual(window.limit(constrained: false), 4)
+        window.activate("second", at: start + .milliseconds(330))
+        XCTAssertEqual(window.limit(constrained: false), 6)
+        XCTAssertEqual(window.limit(constrained: true), 3)
+        window.activate("third", at: start + .seconds(3))
+        XCTAssertEqual(window.limit(constrained: false), 4)
+    }
+
     func testExpandedPhotoWindowCapsGrantsAndDropsDistantFramesWhenItShrinks() async throws {
         let window = AuthorizedFeedPhotos()
         defer { window.cancel() }
