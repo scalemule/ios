@@ -133,8 +133,17 @@ public final class AuthorizedMediaFeed: ObservableObject {
     /// Only call after the visible post has independently authorized this exact video ID.
     public func player(for videoID: String) async -> LoopingPlayer? { await players.acquire(videoID) }
 
+    public func suspend() {
+        photos.suspend()
+        clearVideos()
+    }
+
     public func cancel() {
         photos.cancel()
+        clearVideos()
+    }
+
+    private func clearVideos() {
         for task in checks.values { task.cancel() }
         checks.removeAll()
         grants.removeAll()
@@ -155,6 +164,7 @@ public extension MediaFeedPager {
         self.init(items: items, activeID: activeID, isVisible: isVisible, preparationRevision: preparationRevision,
                   maximumZoom: maximumZoom, lookaheadPolicy: .bothDirections, activate: { preparation.activate($0.flatMap(reference)) },
                   prepare: { preparation.prepare($0.compactMap(reference), using: source) }, cancel: preparation.cancel,
+                  suspend: preparation.suspend,
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom, content: content)
     }
 }

@@ -31,6 +31,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
     private let activate: (Item?) -> Void
     private let prepare: ([Item]) -> Void
     private let cancel: () -> Void
+    private let suspend: () -> Void
     private let onNearEnd: () -> Void
     private let onRefresh: (() async -> Void)?
     private let onZoom: (Item) -> Void
@@ -38,13 +39,12 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
     @Environment(\.scenePhase) private var scene
     @StateObject private var visibility = FeedVisibility()
     @State private var mounted = false
-    private var preparing: Bool { mounted && isVisible && scene == .active }
 
     public init(items: [Item], activeID: Binding<Item.ID?>, isVisible: Bool = true,
                 preparationRevision: String? = nil, maximumZoom: CGFloat = 4,
                 lookaheadPolicy: FeedLookahead = .forwardOnly,
                 activate: @escaping (Item?) -> Void, prepare: @escaping ([Item]) -> Void,
-                cancel: @escaping () -> Void, onNearEnd: @escaping () -> Void = {},
+                cancel: @escaping () -> Void, suspend: (() -> Void)? = nil, onNearEnd: @escaping () -> Void = {},
                 onRefresh: (() async -> Void)? = nil, onZoom: @escaping (Item) -> Void = { _ in },
                 @ViewBuilder content: @escaping (Item, Bool) -> Content) {
         self.items = items
@@ -56,6 +56,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
         self.activate = activate
         self.prepare = prepare
         self.cancel = cancel
+        self.suspend = suspend ?? cancel
         self.onNearEnd = onNearEnd
         self.onRefresh = onRefresh
         self.onZoom = onZoom
@@ -64,16 +65,26 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
 
     public var body: some View {
         FeedPager(items: items, activeID: $activeID, lookahead: 8, lookaheadPolicy: lookaheadPolicy, maximumZoom: maximumZoom,
-                  onUpcoming: { if preparing { prepare($0) } },
-                  onActiveChanged: { if preparing { activate($0) } },
+                  onUpcoming: { if visibility.isActive { prepare($0) } },
+                  onActiveChanged: { if visibility.isActive { activate($0) } },
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { item, selected in
             VisibleFeedCell(visibility: visibility, item: item, selected: selected, content: content)
         }
-            .onAppear { mounted = true }
-            .onDisappear { mounted = false; visibility.isActive = false; cancel() }
-            .onChange(of: preparing) { enabled in
-                visibility.isActive = enabled
-                if enabled { prepareFromPosition() } else { cancel() }
+            .onAppear {
+                mounted = true
+                updateVisibility(isVisible && scene == .active)
+            }
+            .onDisappear {
+                mounted = false
+                updateVisibility(false)
+            }
+            .onChange(of: isVisible) { visible in updateVisibility(mounted && visible && scene == .active) }
+            .onChange(of: scene) { phase in
+                if phase == .active { updateVisibility(mounted && isVisible) }
+                else { visibility.isActive = false; cancel() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                if !visibility.isActive { cancel() }
             }
             .onChange(of: items.isEmpty) { _ in prepareFromPosition() }
             .onChange(of: preparationRevision) { _ in prepareFromPosition() }
@@ -81,8 +92,21 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
             .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in prepareFromPosition() }
     }
 
+    private func updateVisibility(_ enabled: Bool) {
+        if visibility.isActive != enabled { visibility.isActive = enabled }
+        if enabled {
+            // Returning to the same tab does not change its selection or UIKit's
+            // last upcoming IDs. Explicitly rebuild the window on every appearance.
+            prepareFromPosition()
+        } else if scene == .active {
+            suspend()
+        } else {
+            cancel()
+        }
+    }
+
     private func prepareFromPosition() {
-        guard preparing else { return }
+        guard visibility.isActive else { return }
         guard !items.isEmpty else { cancel(); return }
         let index = items.firstIndex { $0.id == activeID } ?? 0
         activate(items[index])

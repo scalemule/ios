@@ -20,6 +20,8 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private var work = [FeedPhotoReference: Task<Void, Never>]()
     private var upcoming = [FeedPhotoReference]()
     private var current: FeedPhotoReference?
+    private var suspended = false
+    private var discardSuspended: Task<Void, Never>?
     private var authorizationAvailable: Bool
     private let renewalCount: Int
     private let lifetime: Duration
@@ -53,11 +55,14 @@ public final class AuthorizedFeedPhotos: ObservableObject {
 
     public func activate(_ ref: FeedPhotoReference?) { current = ref }
     public func image(for ref: FeedPhotoReference) -> UIImage? {
-        guard let frame = frames[ref], now() < frame.expires else { return nil }
+        guard !suspended, let frame = frames[ref], now() < frame.expires else { return nil }
         return frame.image
     }
 
     public func prepare(_ next: [FeedPhotoReference], authorize: @escaping Authorize, load: @escaping Load) {
+        suspended = false
+        discardSuspended?.cancel()
+        discardSuspended = nil
         var seen = Set<String>()
         upcoming = Array(next.filter { seen.insert($0.postID).inserted }.prefix(3))
         var wanted = Set(upcoming)
@@ -81,7 +86,12 @@ public final class AuthorizedFeedPhotos: ObservableObject {
                 defer { if !Task.isCancelled { work[ref] = nil } }
                 async let bytes = load(ref.photoID)
                 guard check else { _ = await bytes; return }
-                guard await authorize(ref) == ref.photoID, !Task.isCancelled else { return }
+                let granted = await authorize(ref)
+                guard !Task.isCancelled else { return }
+                guard granted == ref.photoID else {
+                    if frames[ref] != nil { frames[ref] = nil }
+                    return
+                }
                 let expires = now().advanced(by: lifetime)
                 guard let image = await bytes, !Task.isCancelled, now() < expires else { return }
                 await maintain(image, for: ref, until: expires, authorize: authorize)
@@ -116,12 +126,36 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         }
     }
 
+    /// A foreground tab was covered. Stop all work and keep only the still-authorized
+    /// adjacent frames for a quick return. Their original deadlines do not change.
+    public func suspend() {
+        guard !suspended else { return }
+        suspended = true
+        var neighbors = Set(upcoming.prefix(2))
+        if let current { neighbors.insert(current) }
+        stopWork()
+        frames = frames.filter { neighbors.contains($0.key) && now() < $0.value.expires }
+        guard let deadline = frames.values.map(\.expires).max() else { return }
+        discardSuspended = Task { [weak self, sleepUntil] in
+            await sleepUntil(deadline)
+            guard !Task.isCancelled else { return }
+            self?.frames.removeAll()
+        }
+    }
+
     public func cancel() {
+        stopWork()
+        suspended = false
+        frames.removeAll()
+    }
+
+    private func stopWork() {
+        discardSuspended?.cancel()
+        discardSuspended = nil
         for task in work.values { task.cancel() }
         work.removeAll()
         upcoming.removeAll()
         current = nil
-        frames.removeAll()
     }
 }
 #endif
