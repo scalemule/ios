@@ -140,9 +140,21 @@ public struct ProfilePhotoButton<Camera: View>: View {
         .fullScreenCover(isPresented: $showCamera, onDismiss: {
             guard let image = captured else { return }
             captured = nil
-            load { await ProfilePhotoWorkshop.shared.open(image) }
+            // Camera photos can be edited as captured. PhotoRenderer prepares
+            // the screen preview after presentation, so a full-size rescale
+            // must not hold the editor closed after the shutter.
+            guard let owner = currentUser()?.id else { return }
+            draft = Draft(image: image, owner: owner)
+            #if DEBUG
+            print("PROFILE_PHOTO camera dismissed \(Date().timeIntervalSince1970) size=\(image.size)")
+            #endif
         }) {
-            camera { captured = $0 }
+            camera { image in
+                captured = image
+                #if DEBUG
+                print("PROFILE_PHOTO camera callback \(Date().timeIntervalSince1970) size=\(String(describing: image?.size))")
+                #endif
+            }
         }
         .fullScreenCover(item: $draft) { photo in
             MediaPhotoEditor(image: photo.image, isUploading: $saving, profileTitle: "Profile photo", onRetake: { draft = nil }) { _, _, image in
@@ -154,6 +166,11 @@ public struct ProfilePhotoButton<Camera: View>: View {
                 return nil
             }
             .preferredColorScheme(.dark)
+            .onAppear {
+                #if DEBUG
+                print("PROFILE_PHOTO editor appeared \(Date().timeIntervalSince1970)")
+                #endif
+            }
         }
         .confirmationDialog("Remove your profile photo?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Remove Photo", role: .destructive) {
