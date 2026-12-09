@@ -36,11 +36,18 @@ final class VideoHandoffTests: XCTestCase {
         let view = PlayerLayerView.PlayerUIView(frame: CGRect(x: 0, y: 0, width: 180, height: 320))
         let root = UIViewController()
         root.view.addSubview(view)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = root
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let firstDrawable = expectation(description: "AVPlayerLayer displayed the first frame")
         var ready = false
-        view.configure(player: first.player, gravity: .resizeAspectFill) { ready = $0 }
+        view.configure(player: first.player, gravity: .resizeAspectFill) { displayed in
+            if displayed && !ready { firstDrawable.fulfill() }
+            ready = displayed
+        }
         XCTAssertFalse(ready, "no poster handoff before the player has even loaded a frame")
         XCTAssertEqual(view.playerLayer.opacity, 0, "an empty layer must reveal its backing poster immediately")
         first.player.isMuted = true
@@ -48,8 +55,9 @@ final class VideoHandoffTests: XCTestCase {
         first.onLoop = { loopCount += 1 }
         first.load(clip)
         first.player.play()
-        let deadline = Date().addingTimeInterval(5)
-        while !ready, Date() < deadline { try await Task.sleep(nanoseconds: 30_000_000) }
+        // This tests the order of readiness and opacity events; the device swipe
+        // check measures latency. Virtual decoders can start slowly on shared hosts.
+        await fulfillment(of: [firstDrawable], timeout: 30)
         XCTAssertTrue(ready, "the real AVPlayerLayer must report a drawable frame")
         XCTAssertEqual(view.playerLayer.opacity, 1)
         if #available(iOS 18.0, *) {
