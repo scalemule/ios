@@ -25,12 +25,18 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private let lifetime: Duration
 
     private let now: @MainActor () -> ContinuousClock.Instant
+    private let sleepUntil: @MainActor (ContinuousClock.Instant) async -> Void
 
     public convenience init(authorizationAvailable: Bool = true, lifetime: Duration = .seconds(15), renewalCount: Int = 1) {
         self.init(authorizationAvailable: authorizationAvailable, lifetime: lifetime, renewalCount: renewalCount, now: { .now })
     }
 
-    init(authorizationAvailable: Bool, lifetime: Duration, renewalCount: Int = 1, now: @escaping @MainActor () -> ContinuousClock.Instant) {
+    init(authorizationAvailable: Bool, lifetime: Duration, renewalCount: Int = 1,
+         now: @escaping @MainActor () -> ContinuousClock.Instant,
+         sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async -> Void = { deadline in
+             try? await Task.sleep(until: deadline, clock: .continuous)
+         }) {
+        self.sleepUntil = sleepUntil
         self.now = now
         self.authorizationAvailable = authorizationAvailable
         self.lifetime = lifetime
@@ -91,15 +97,15 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         while !Task.isCancelled {
             frames[ref] = Frame(image: image, expires: expires)
             let deadline = expires
-            let expiry = Task { [weak self] in
-                try? await Task.sleep(until: deadline, clock: .continuous)
+            let expiry = Task { [weak self, sleepUntil] in
+                await sleepUntil(deadline)
                 guard !Task.isCancelled, self?.frames[ref]?.expires == deadline else { return }
                 self?.frames[ref] = nil
             }
             defer { expiry.cancel() }
-            try? await Task.sleep(until: expires - lifetime / 3, clock: .continuous)
+            await sleepUntil(expires - lifetime / 3)
             if !upcoming.prefix(renewalCount).contains(ref) {
-                try? await Task.sleep(until: expires, clock: .continuous)
+                await sleepUntil(expires)
             }
             guard !Task.isCancelled else { return }
             guard upcoming.prefix(renewalCount).contains(ref), await authorize(ref) == ref.photoID else {

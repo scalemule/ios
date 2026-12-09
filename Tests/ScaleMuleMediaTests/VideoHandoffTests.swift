@@ -53,7 +53,9 @@ final class VideoHandoffTests: XCTestCase {
         XCTAssertTrue(ready, "the real AVPlayerLayer must report a drawable frame")
         XCTAssertEqual(view.playerLayer.opacity, 1)
         if #available(iOS 18.0, *) {
-            let heldDeadline = Date().addingTimeInterval(5)
+            // Initializing the first Core Image conversion can take several display ticks
+            // on the hosted simulator. The release test measures real device latency.
+            let heldDeadline = Date().addingTimeInterval(15)
             while view.retainedFrame == nil, Date() < heldDeadline { try await Task.sleep(for: .milliseconds(20)) }
             let held = try XCTUnwrap(view.retainedFrame, "retain an actual decoded frame behind the video surface")
             XCTAssertGreaterThan(held.size.height, held.size.width, "apply the portrait track's display transform")
