@@ -72,9 +72,9 @@ import ScaleMuleMediaEditing
 public actor ProfilePhotoWorkshop {
     public static let shared = ProfilePhotoWorkshop()
 
-    /// Longest side of a picture opened for editing: enough for a close crop,
-    /// with a fixed ceiling on memory. What is sent stays far smaller.
-    public static let editingSide = 4096
+    /// A 2× source for the 1024-pixel uploaded photo keeps cropping sharp
+    /// without rendering a full-resolution camera image before editing opens.
+    public static let editingSide = 2048
 
     /// The chosen square of `image`, upright, at most `maxSide` pixels a
     /// side. Nil when it cannot be read.
