@@ -354,9 +354,12 @@ public final class CaptureController: NSObject, ObservableObject {
                     let available = device.activeFormat.supportedMaxPhotoDimensions
                         .filter { $0.width <= self.photoOutput.maxPhotoDimensions.width && $0.height <= self.photoOutput.maxPhotoDimensions.height }
                         .sorted { max($0.width, $0.height) < max($1.width, $1.height) }
-                    settings.maxPhotoDimensions = available.first {
-                        max($0.width, $0.height) >= maxPixelDimension
-                    } ?? available.last ?? self.photoOutput.maxPhotoDimensions
+                    // Keep at least 1024 pixels on the short side for a sharp
+                    // avatar. Prefer the largest supported size within the cap.
+                    let usable = available.filter { min($0.width, $0.height) >= 1024 }
+                    settings.maxPhotoDimensions = usable.last {
+                        max($0.width, $0.height) <= maxPixelDimension
+                    } ?? usable.first ?? available.last ?? self.photoOutput.maxPhotoDimensions
                     settings.photoQualityPrioritization = .speed
                 } else {
                     settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
