@@ -48,6 +48,9 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
                 @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() },
                 @ViewBuilder policy: @escaping () -> Policy = { EmptyView() },
                 submit: @escaping (String, String, UIImage) async -> String?) {
+        #if DEBUG
+        if profileTitle != nil { Self.traceFirst("editorInit") }
+        #endif
         self.image = image
         self._isUploading = isUploading
         self.profileTitle = profileTitle ?? ""
@@ -66,7 +69,10 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
     }
 
     public var body: some View {
-        ZStack {
+        #if DEBUG
+        if isProfilePhoto { Self.traceFirst("editorBody") }
+        #endif
+        return ZStack {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -167,6 +173,15 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
         .animation(.snappy(duration: 0.25), value: captionFocused)
         .interactiveDismissDisabled(isUploading || preparing)
     }
+
+    #if DEBUG
+    private static func traceFirst(_ stage: String) {
+        let key = "sm.profilePhotoTiming.\(stage)"
+        guard UserDefaults.standard.object(forKey: key) == nil else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        UserDefaults.standard.synchronize()
+    }
+    #endif
 
     // MARK: - Top bar
 

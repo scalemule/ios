@@ -90,7 +90,16 @@ struct CropCanvas: UIViewRepresentable {
     let circular: Bool
     let onChange: (CGRect) -> Void
 
-    func makeUIView(context: Context) -> PhotoCropCanvas { PhotoCropCanvas() }
+    func makeUIView(context: Context) -> PhotoCropCanvas {
+        #if DEBUG
+        let key = "sm.profilePhotoTiming.cropMake"
+        if UserDefaults.standard.object(forKey: key) == nil {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+            UserDefaults.standard.synchronize()
+        }
+        #endif
+        return PhotoCropCanvas()
+    }
     func updateUIView(_ view: PhotoCropCanvas, context: Context) {
         view.configure(image: image, crop: crop, revision: revision, circular: circular, avatarShape: avatarShape, onChange: onChange)
     }

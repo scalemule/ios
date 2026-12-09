@@ -287,10 +287,26 @@ public actor PhotoRenderer {
     }
 
     public func renderPreview(_ edits: PhotoEdits) -> UIImage? {
+        #if DEBUG
+        Self.traceFirst("previewStart")
+        #endif
         prepare()
         guard let preview, let cgImage = PhotoLookEngine.render(edits.apply(to: preview, enhancement: enhancementFilters(for: edits))) else { return nil }
+        #if DEBUG
+        Self.traceFirst("previewDone")
+        #endif
         return UIImage(cgImage: cgImage)
     }
+
+    #if DEBUG
+    private static func traceFirst(_ stage: String) {
+        let key = "sm.profilePhotoTiming.\(stage)"
+        guard UserDefaults.standard.object(forKey: "sm.profilePhotoTiming.shutter") != nil,
+              UserDefaults.standard.object(forKey: key) == nil else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        UserDefaults.standard.synchronize()
+    }
+    #endif
 
     /// One thumbnail per look, with Enhance and the sliders applied too.
     public func renderThumbnails(_ edits: PhotoEdits, looks: [PhotoLook] = PhotoLook.allCases) -> [PhotoLook: UIImage] {
