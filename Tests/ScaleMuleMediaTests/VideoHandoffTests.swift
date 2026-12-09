@@ -58,7 +58,13 @@ final class VideoHandoffTests: XCTestCase {
             let held = try XCTUnwrap(view.retainedFrame, "retain an actual decoded frame behind the video surface")
             XCTAssertGreaterThan(held.size.height, held.size.width, "apply the portrait track's display transform")
             XCTAssertLessThanOrEqual(max(held.size.width, held.size.height), 960)
-            try await Task.sleep(for: .seconds(3))
+            // The display-link callback and the native loop notification are independent.
+            // Observe both before inspecting the backing image on a virtual display.
+            let frameDeadline = ContinuousClock.now.advanced(by: .seconds(12))
+            while loopCount < 2 || view.retainedFrame == nil || view.retainedFrame === held {
+                guard ContinuousClock.now < frameDeadline else { break }
+                try await Task.sleep(for: .milliseconds(30))
+            }
             XCTAssertGreaterThanOrEqual(loopCount, 2, "the backing image must not freeze native playback")
             let next = try XCTUnwrap(view.retainedFrame)
             XCTAssertFalse(next === held, "the backing image must advance with the video")
