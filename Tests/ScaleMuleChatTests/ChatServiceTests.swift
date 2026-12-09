@@ -235,3 +235,28 @@ extension ChatServiceTests {
         XCTAssertThrowsError(try read("https://zenmath.com/community", slug: "bay-area"))
     }
 }
+
+extension ChatServiceTests {
+    func testSatelliteLinkOnlyAcceptsRoomPageFromDirectoryOwnerAndSendsNoCredentials() async throws {
+        let directory = try XCTUnwrap(URL(string: "https://community.example.test/api/community"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        configuration.httpAdditionalHeaders = ["Authorization": "Bearer fixture", "x-api-key": "fixture"]
+        for host in ["community.example.test", "third-party.example.test"] {
+            MockURLProtocol.requestHandler = { request in
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                let response = HTTPURLResponse(url: directory, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control":"no-store"])!
+                return (response, Data("""
+                {"rooms":[{"id":"\(self.conversationId)","slug":"cars","title":"Cars","webURL":"https://\(host)/community/cars"}]}
+                """.utf8))
+            }
+            do {
+                let room = try await CommunityDirectory.load(from: directory, configuration: configuration).rooms.first
+                XCTAssertEqual(host, directory.host)
+                XCTAssertEqual(room?.webURL?.host, host)
+            } catch { XCTAssertNotEqual(host, directory.host) }
+        }
+    }
+}

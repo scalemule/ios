@@ -61,4 +61,31 @@ public struct CommunityDirectoryView: View {
         }
     }
 }
+
+/// An optional link to a public room hosted by a different application.
+/// The owning website handles its own sign-in and membership.
+@MainActor
+public struct CommunityRoomWebLink<Label: View>: View {
+    private let directory: URL
+    private let slug: String
+    private let label: () -> Label
+    @State private var website: URL?
+
+    public init(directory: URL, slug: String, @ViewBuilder label: @escaping () -> Label) {
+        self.directory = directory
+        self.slug = slug
+        self.label = label
+    }
+
+    public var body: some View {
+        Group {
+            if let website { Link(destination: website, label: label) }
+            else { Color.clear.frame(height: 0).accessibilityHidden(true) }
+        }.task(id: directory.absoluteString + "#" + slug) {
+            website = nil
+            let catalog = try? await CommunityDirectory.load(from: directory)
+            if !Task.isCancelled { website = catalog?.rooms.first { $0.slug == slug }?.webURL }
+        }
+    }
+}
 #endif

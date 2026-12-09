@@ -8,10 +8,13 @@ public struct CommunityRoom: Codable, Identifiable, Hashable, Sendable {
     public let slug: String
     public let title: String
 
-    public init(id: UUID, slug: String, title: String) {
+    public let webURL: URL?
+
+    public init(id: UUID, slug: String, title: String, webURL: URL? = nil) {
         self.id = id
         self.slug = slug
         self.title = title
+        self.webURL = webURL
     }
 
     var conversationId: String { id.uuidString.lowercased() }
@@ -42,6 +45,8 @@ public struct CommunityDirectory: Decodable, Sendable {
         }
     }
 
+    private static let publicCache = URLCache(memoryCapacity: 256 * 1024, diskCapacity: 0, diskPath: nil)
+
     /// Call on entry to the community surface with an HTTPS URL owned by the app.
     /// Discovery is public and sends no app key, access token, or session cookies.
     public static func load(from url: URL, configuration: URLSessionConfiguration = .ephemeral) async throws -> Self {
@@ -54,14 +59,20 @@ public struct CommunityDirectory: Decodable, Sendable {
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
-        config.urlCache = nil
+        config.urlCache = publicCache
         config.timeoutIntervalForRequest = 8
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(from: url)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.url?.scheme == "https", http.url?.host == url.host else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(Self.self, from: data)
+        let directory = try JSONDecoder().decode(Self.self, from: data)
+        for case let link? in directory.rooms.map(\.webURL) {
+            guard link.scheme == "https", link.host == url.host, link.port == url.port, link.user == nil, link.password == nil else {
+                throw URLError(.badServerResponse)
+            }
+        }
+        return directory
     }
 }
 
