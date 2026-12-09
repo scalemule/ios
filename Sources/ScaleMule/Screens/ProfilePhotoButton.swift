@@ -14,6 +14,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
     let showsActions: Bool
     let identifier: String
     let menu: Bool
+    let cameraKeepsPresentation: Bool
     let photos: PhotosService
     let currentUser: () -> AuthUser?
     let displayName: (AuthUser) -> String
@@ -23,7 +24,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
     let remove: () async -> String?
 
     public init(size: CGFloat = 88, showsActions: Bool = true, identifier: String = "profilePhotoButton",
-                menu: Bool = true, photos: PhotosService, currentUser: @escaping () -> AuthUser?,
+                menu: Bool = true, cameraKeepsPresentation: Bool = false, photos: PhotosService, currentUser: @escaping () -> AuthUser?,
                 displayName: @escaping (AuthUser) -> String = { $0.fullName ?? $0.username ?? "You" },
                 @ViewBuilder camera: @escaping (@escaping (UIImage?) -> Void) -> Camera,
                 save: @escaping (UIImage) async -> String?, remove: @escaping () async -> String?) {
@@ -34,6 +35,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
         self.currentUser = currentUser
         self.displayName = displayName
         self.menu = menu
+        self.cameraKeepsPresentation = cameraKeepsPresentation
         self.camera = camera
         self.save = save
         self.remove = remove
@@ -138,6 +140,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
             ProfilePhotoLibraryPicker { librarySelection = $0 }
         }
         .fullScreenCover(isPresented: $showCamera, onDismiss: {
+            guard !cameraKeepsPresentation else { return }
             guard let image = captured else { return }
             captured = nil
             // Camera photos can be edited as captured. PhotoRenderer prepares
@@ -154,11 +157,15 @@ public struct ProfilePhotoButton<Camera: View>: View {
                 draft = Draft(image: image, owner: owner)
             }
         }) {
-            camera { image in
-                captured = image
-                #if DEBUG
-                print("PROFILE_PHOTO camera callback \(Date().timeIntervalSince1970) size=\(String(describing: image?.size))")
-                #endif
+            if cameraKeepsPresentation {
+                InlineProfileCameraFlow(camera: camera, currentUser: currentUser, save: save)
+            } else {
+                camera { image in
+                    captured = image
+                    #if DEBUG
+                    print("PROFILE_PHOTO camera callback \(Date().timeIntervalSince1970) size=\(String(describing: image?.size))")
+                    #endif
+                }
             }
         }
         .fullScreenCover(item: $draft) { photo in
@@ -300,6 +307,63 @@ public struct ProfilePhotoButton<Camera: View>: View {
             guard !Task.isCancelled, currentUser()?.id == owner else { return }
             guard let image else { error = "That photo couldn’t be opened. Try again or choose another photo."; return }
             draft = Draft(image: image, owner: owner)
+        }
+    }
+}
+
+/// Keeps capture and editing inside one full-screen presentation. Dismissing
+/// one cover and opening another can stall for seconds on a physical device.
+/// The camera supplied here must leave dismissal to this flow after capture.
+@available(iOS 17, *)
+private struct InlineProfileCameraFlow<Camera: View>: View {
+    let camera: (@escaping (UIImage?) -> Void) -> Camera
+    let currentUser: () -> AuthUser?
+    let save: (UIImage) async -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var captured: Draft?
+    @State private var saving = false
+
+    private struct Draft {
+        let image: UIImage
+        let owner: String
+    }
+
+    var body: some View {
+        Group {
+            if let captured {
+                MediaPhotoEditor(image: captured.image, isUploading: $saving,
+                                 profileTitle: "Profile photo", onRetake: { dismiss() }) { _, _, image in
+                    guard currentUser()?.id == captured.owner else {
+                        return "Your account changed. Open the photo again to continue."
+                    }
+                    saving = true
+                    defer { saving = false }
+                    if let problem = await save(image) { return problem }
+                    dismiss()
+                    return nil
+                }
+                .preferredColorScheme(.dark)
+                .onAppear {
+                    #if DEBUG
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.editor")
+                    UserDefaults.standard.synchronize()
+                    #endif
+                }
+            } else {
+                camera { image in
+                    guard let image, let owner = currentUser()?.id else { dismiss(); return }
+                    #if DEBUG
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.callback")
+                    UserDefaults.standard.synchronize()
+                    #endif
+                    captured = Draft(image: image, owner: owner)
+                    #if DEBUG
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sm.profilePhotoTiming.inlineEditorSet")
+                    UserDefaults.standard.synchronize()
+                    #endif
+                }
+            }
         }
     }
 }
