@@ -6,6 +6,8 @@ public struct EarningsWithdrawalView: View {
     private let summary: EarningsSummary
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var bank: EarningsWithdrawalMethod?
     @State private var availableMinor: Int64
     @State private var history: [EarningsWithdrawal] = []
@@ -15,6 +17,7 @@ public struct EarningsWithdrawalView: View {
     @State private var problem: String?
     @State private var loading = true
     @State private var working = false
+    @State private var openingBankSetup = false
 
     public init(service: EarningsService, summary: EarningsSummary) {
         self.service = service
@@ -53,6 +56,12 @@ public struct EarningsWithdrawalView: View {
                 }
             }
             .task { await load() }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active && openingBankSetup {
+                    openingBankSetup = false
+                    Task { await load() }
+                }
+            }
             .refreshable { await load() }
         }
     }
@@ -69,7 +78,13 @@ public struct EarningsWithdrawalView: View {
             Button("Review withdrawal") { Task { await prepare() } }
                 .disabled(working || withdrawalMinor == nil)
         case "setup_required":
-            Text("Set up a payout-ready Stripe bank account before withdrawing.").foregroundStyle(.secondary)
+            if bank?.onboardingAvailable == true {
+                Text("Continue on Stripe to verify your payout details.").foregroundStyle(.secondary)
+                Button("Set up bank withdrawals") { Task { await startBankSetup() } }
+                    .disabled(working)
+            } else {
+                Text("A verified Stripe bank account is required.").foregroundStyle(.secondary)
+            }
         case "below_minimum", "ready":
             Text("You need \(currency(summary.withdrawalMinimumMinor)) in available earnings.")
                 .foregroundStyle(.secondary)
@@ -131,6 +146,22 @@ public struct EarningsWithdrawalView: View {
             problem = nil
         } else {
             problem = "Couldn’t prepare this withdrawal. Check your available balance and try again."
+        }
+    }
+
+    private func startBankSetup() async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        let result = await service.startBankOnboarding()
+        guard !Task.isCancelled else { return }
+        if result.data?.state == "ready" {
+            await load()
+        } else if let url = result.data?.url, url.scheme == "https", url.host == "connect.stripe.com" {
+            openingBankSetup = true
+            openURL(url)
+        } else {
+            problem = "Couldn’t open Stripe bank setup. Try again from Earnings."
         }
     }
 
