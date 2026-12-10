@@ -5,6 +5,23 @@ import ScaleMuleTestHelpers
 @testable import ScaleMuleCommerce
 
 final class CommerceTests: XCTestCase {
+    func testBankOnboardingUsesTheSignedInCreator() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawal-methods/bank/onboarding")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["resume_only"])
+            XCTAssertEqual(body["resume_only"] as? Bool, false)
+            return TestFixtures.envelopedResponse(json: #"""
+                {"state":"setup_required","url":"https://connect.stripe.com/setup/test"}
+                """#)
+        }
+        let result = await EarningsService(client: commerce.client).startBankOnboarding()
+        XCTAssertEqual(result.data?.url?.host, "connect.stripe.com")
+    }
+
     func testWithdrawalConfirmationUsesTheQuotedID() async throws {
         let commerce = try await signedIn()
         let id = try XCTUnwrap(UUID(uuidString: "019b0000-0000-7000-8000-000000000001"))
