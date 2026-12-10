@@ -5,6 +5,36 @@ import ScaleMuleTestHelpers
 @testable import ScaleMuleCommerce
 
 final class CommerceTests: XCTestCase {
+    func testWithdrawalConfirmationUsesTheQuotedID() async throws {
+        let commerce = try await signedIn()
+        let id = try XCTUnwrap(UUID(uuidString: "019b0000-0000-7000-8000-000000000001"))
+        let operation = try XCTUnwrap(UUID(uuidString: "019b0000-0000-7000-8000-000000000002"))
+        let service = EarningsService(client: commerce.client)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawals")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: Any])
+            XCTAssertEqual(body["operation_id"] as? String, operation.uuidString)
+            XCTAssertEqual(body["amount_minor"] as? Int, 1000)
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","currency_code":"USD","amount_minor":1000,
+                 "fee_minor":0,"net_minor":1000,"state":"quoted","needs_attention":false}
+                """#)
+        }
+        let result = await service.quoteWithdrawal(amountMinor: 1000, operationID: operation)
+        let quote = try XCTUnwrap(result.data)
+        XCTAssertEqual(quote.id, id)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawals/\(id.uuidString)/confirm")
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","currency_code":"USD","amount_minor":1000,
+                 "fee_minor":0,"net_minor":1000,"state":"queued","needs_attention":false}
+                """#)
+        }
+        let submitted = await service.confirmWithdrawal(id: quote.id)
+        XCTAssertEqual(submitted.data?.state, "queued")
+    }
+
     func testEarningsReadsTheSignedInCreatorsBook() async throws {
         let commerce = try await signedIn()
         MockURLProtocol.requestHandler = { request in

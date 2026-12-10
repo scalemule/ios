@@ -20,13 +20,16 @@ public struct EarningsBalanceView: View {
                 .accessibilityIdentifier("earningsAvailable")
             LabeledContent("Pending", value: amount(summary.pendingMinor))
                 .accessibilityIdentifier("earningsPending")
+            if let held = summary.heldMinor, held > 0 {
+                LabeledContent("Reserved for withdrawal", value: amount(held))
+            }
             if summary.pendingMinor > 0 {
                 Text("Pending earnings become available after the payment settles.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             if summary.amountToMinimumMinor > 0 {
-                Text("(amount(summary.amountToMinimumMinor)) more to reach the (amount(summary.withdrawalMinimumMinor)) withdrawal minimum.")
+                Text("\(amount(summary.amountToMinimumMinor)) more to reach the \(amount(summary.withdrawalMinimumMinor)) withdrawal minimum.")
                     .font(.subheadline)
                     .accessibilityIdentifier("earningsAmountToMinimum")
             }
