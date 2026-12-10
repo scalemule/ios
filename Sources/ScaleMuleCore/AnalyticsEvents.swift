@@ -16,6 +16,7 @@ public actor AnalyticsEvents {
         let name: String
         let properties: [String: AnyCodable]
         let timestamp: String
+        let userId: String?
     }
 
     /// Who is sending, the same for every event of this app on this device.
@@ -44,10 +45,10 @@ public actor AnalyticsEvents {
     }
 
     /// Record an event (fire and forget). Values must be strings, numbers or booleans.
-    public nonisolated func emit(_ name: String, _ properties: [String: Any?] = [:]) {
+    public nonisolated func emit(_ name: String, _ properties: [String: Any?] = [:], userId: String? = nil) {
         let clean = properties.compactMapValues { $0 }.mapValues(AnyCodable.init)
         let timestamp = ISO8601DateFormatter().string(from: Date())
-        Task { await self.record(Pending(name: name, properties: clean, timestamp: timestamp)) }
+        Task { await self.record(Pending(name: name, properties: clean, timestamp: timestamp, userId: userId)) }
     }
 
     /// Send what is waiting now (for example when the app goes to the background).
@@ -58,7 +59,7 @@ public actor AnalyticsEvents {
         let who = identity()
         let device = Self.device
         let events: [[String: Any]] = buffer.map { item in
-            Self.payload(name: item.name, properties: item.properties, timestamp: item.timestamp, identity: who, device: device)
+            Self.payload(name: item.name, properties: item.properties, timestamp: item.timestamp, identity: who, device: device, userId: item.userId)
         }
         buffer.removeAll()
         let client = client
@@ -125,10 +126,10 @@ public actor AnalyticsEvents {
     }
 
     /// One event in the analytics service's v2 shape.
-    static func payload(name: String, properties: [String: AnyCodable], timestamp: String, identity: Identity, device: Device) -> [String: Any] {
+    static func payload(name: String, properties: [String: AnyCodable], timestamp: String, identity: Identity, device: Device, userId: String? = nil) -> [String: Any] {
         var props = properties.mapValues(\.value)
         props["platform"] = "ios"
-        return [
+        var event: [String: Any] = [
             "event_name": name,
             "properties": props,
             "client_timestamp": timestamp,
@@ -139,6 +140,8 @@ public actor AnalyticsEvents {
             "device_model": device.model,
             "device_type": device.type,
         ]
+        if let userId, !userId.isEmpty { event["user_id"] = userId }
+        return event
     }
 
     /// The app's own name and version, so analytics see a person's app and not a script.
