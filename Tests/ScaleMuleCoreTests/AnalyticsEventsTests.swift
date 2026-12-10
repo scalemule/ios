@@ -69,6 +69,22 @@ final class AnalyticsEventsTests: XCTestCase {
         XCTAssertNotEqual(other.anonymousId, first.anonymousId)
     }
 
+    func testAKnownPersonsEventCarriesTheirUserIdOutsideProperties() {
+        let identity = AnalyticsEvents.Identity(anonymousId: "install-1", sessionId: "visit-1")
+        let device = AnalyticsEvents.Device(os: "iOS", osVersion: "26.2", model: "iPhone", type: "mobile")
+        let payload = AnalyticsEvents.payload(
+            name: "post_published", properties: [:], timestamp: "2026-12-09T21:00:00Z",
+            identity: identity, device: device, userId: "019b0000-0000-7000-8000-000000000011"
+        )
+        XCTAssertEqual(payload["user_id"] as? String, "019b0000-0000-7000-8000-000000000011")
+        XCTAssertNil((payload["properties"] as? [String: Any])?["user_id"])
+        let anonymous = AnalyticsEvents.payload(
+            name: "first_open", properties: [:], timestamp: "2026-12-09T21:00:00Z",
+            identity: identity, device: device
+        )
+        XCTAssertNil(anonymous["user_id"])
+    }
+
     func testTheUserAgentNamesTheAppNotTheSDK() {
         let device = AnalyticsEvents.Device(os: "iOS", osVersion: "26.2", model: "iPhone18,2", type: "mobile")
         let agent = AnalyticsEvents.userAgent(bundle: .main, device: device)
