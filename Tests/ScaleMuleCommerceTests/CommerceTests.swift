@@ -5,6 +5,25 @@ import ScaleMuleTestHelpers
 @testable import ScaleMuleCommerce
 
 final class CommerceTests: XCTestCase {
+    func testAppleSubscriptionSubmitsOnlyTheSignedTransactionForTheCurrentBuyer() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/app-store/subscriptions/transactions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: String])
+            XCTAssertEqual(body, ["signed_transaction": "test-signed-transaction"])
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","original_transaction_id":"41",
+                 "current_transaction_id":"42","product_id":"news.monthly","benefit_key":"publication.full",
+                 "billing_mode":"test","provider_status":1,"auto_renews":true}
+                """#)
+        }
+        let receipt = await commerce.confirmAppleSubscription(signedTransaction: "test-signed-transaction")
+        XCTAssertEqual(receipt.data?.originalTransactionID, "41")
+        XCTAssertEqual(receipt.data?.currentTransactionID, "42")
+        XCTAssertEqual(receipt.data?.billingMode, "test")
+    }
+
     func testBankOnboardingUsesTheSignedInCreator() async throws {
         let commerce = try await signedIn()
         MockURLProtocol.requestHandler = { request in
