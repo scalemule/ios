@@ -53,7 +53,7 @@ let package = Package(
         .target(name: "ScaleMuleHelpDesk", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleHelpDesk", resources: [.process("Resources")]),
         .target(name: "ScaleMuleFeed", dependencies: [], path: "Sources/ScaleMuleFeed"),
         .target(name: "ScaleMuleLocation", dependencies: ["ScaleMuleCore", "ScaleMuleSocial"], path: "Sources/ScaleMuleLocation"),
-        .target(name: "ScaleMuleProfiles", dependencies: ["ScaleMuleCore", "ScaleMuleAuth", "ScaleMuleStorage", "ScaleMulePhotos", "ScaleMuleMediaEditing", "ScaleMuleLeaderboard"], path: "Sources/ScaleMuleProfiles"),
+        .target(name: "ScaleMuleProfiles", dependencies: ["ScaleMuleCore", "ScaleMuleAuth", "ScaleMuleStorage", "ScaleMulePhotos", "ScaleMuleCapture", "ScaleMuleMediaEditing", "ScaleMuleLeaderboard"], path: "Sources/ScaleMuleProfiles"),
         .target(name: "ScaleMuleMediaPosts", dependencies: ["ScaleMuleCore", "ScaleMuleSocial", "ScaleMulePhotos", "ScaleMuleVideos", "ScaleMuleMediaQueue", "ScaleMuleLocation", "ScaleMuleProfiles", "ScaleMuleFeed"], path: "Sources/ScaleMuleMediaPosts", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleRealtime", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleRealtime"),
         .target(name: "ScaleMuleChat", dependencies: ["ScaleMuleCore", "ScaleMuleRealtime", "ScaleMuleSafety"], path: "Sources/ScaleMuleChat"),

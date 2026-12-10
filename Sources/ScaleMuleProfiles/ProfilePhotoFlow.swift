@@ -26,6 +26,7 @@ extension View {
     /// it is put back to nil at once.
     ///
     /// The picker or camera opens, then `ProfilePhotoEditor` with the picture.
+    /// On iOS 17 and later the SDK camera and editor share one presentation.
     /// `onSave` gets the finished square picture and returns nil when it was
     /// saved (the editor closes) or the sentence to show (it stays open).
     /// `onProblem` gets a sentence when a chosen picture could not be opened.
@@ -99,12 +100,17 @@ private struct ProfilePhotoFlow: ViewModifier {
                     .ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $showCamera, onDismiss: {
+                if #available(iOS 17, *) { return }
                 guard let image = taken else { return }
                 taken = nil
                 open { await ProfilePhotoWorkshop.shared.open(image) }
             }) {
-                ProfilePhotoCameraPicker { taken = $0 }
-                    .ignoresSafeArea()
+                if #available(iOS 17, *) {
+                    ProfilePhotoCameraEditingFlow(style: style, onSave: onSave)
+                } else {
+                    ProfilePhotoCameraPicker { taken = $0 }
+                        .ignoresSafeArea()
+                }
             }
             .fullScreenCover(item: $draft) { item in
                 ProfilePhotoEditor(image: item.image, style: style, onCancel: { draft = nil }) { finished in
@@ -127,6 +133,29 @@ private struct ProfilePhotoFlow: ViewModifier {
                 return
             }
             draft = Draft(image: image)
+        }
+    }
+}
+
+@available(iOS 17, *)
+private struct ProfilePhotoCameraEditingFlow: View {
+    let style: ProfilePhotoEditorStyle
+    let onSave: (UIImage) async -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var captured: UIImage?
+
+    var body: some View {
+        Group {
+            if let captured {
+                ProfilePhotoEditor(image: captured, style: style, onCancel: { dismiss() }) { finished in
+                    let refusal = await onSave(finished)
+                    if refusal == nil { dismiss() }
+                    return refusal
+                }
+            } else {
+                ProfilePhotoCamera { captured = $0 }
+            }
         }
     }
 }
