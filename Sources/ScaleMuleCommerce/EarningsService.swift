@@ -12,6 +12,11 @@ public struct EarningsSummary: Decodable, Sendable {
     public let heldMinor: Int64?
     public let bankWithdrawalsEnabled: Bool?
 
+    public var canWithdrawToBank: Bool {
+        bankWithdrawalsEnabled == true && withdrawalMinimumMinor > 0
+            && availableMinor >= withdrawalMinimumMinor && amountToMinimumMinor == 0
+    }
+
     private enum CodingKeys: String, CodingKey {
         case currencyCode = "currency_code"
         case billingMode = "billing_mode"
