@@ -27,6 +27,17 @@ public struct EarningsSummary: Decodable, Sendable {
 public struct EarningsWithdrawalMethod: Decodable, Sendable {
     public let method: String
     public let state: String
+    public let onboardingAvailable: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case method, state
+        case onboardingAvailable = "onboarding_available"
+    }
+}
+
+public struct EarningsBankOnboarding: Decodable, Sendable {
+    public let state: String
+    public let url: URL?
 }
 
 public struct EarningsWithdrawal: Decodable, Sendable, Identifiable {
@@ -62,6 +73,12 @@ public final class EarningsService: ServiceModule, @unchecked Sendable {
 
     public func withdrawalMethods() async -> ApiResponse<[EarningsWithdrawalMethod]> {
         await read(base + "/withdrawal-methods")
+    }
+
+    public func startBankOnboarding() async -> ApiResponse<EarningsBankOnboarding> {
+        await client.request(RequestOptions(method: .post,
+            path: base + "/withdrawal-methods/bank/onboarding",
+            body: ["resume_only": false], retryable: false))
     }
 
     public func withdrawals() async -> ApiResponse<[EarningsWithdrawal]> {
