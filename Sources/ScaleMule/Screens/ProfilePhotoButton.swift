@@ -20,7 +20,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
     let photos: PhotosService
     let currentUser: () -> AuthUser?
     let displayName: (AuthUser) -> String
-    private var usesSystemCamera = false
+    private var checksCameraAvailability = false
     let camera: (@escaping (UIImage?) -> Void) -> Camera
     let save: (UIImage) async -> String?
     let remove: () async -> String?
@@ -247,7 +247,7 @@ public struct ProfilePhotoButton<Camera: View>: View {
     }
 
     private func openCamera() {
-        if usesSystemCamera && !ProfilePhotoSource.cameraIsAvailable {
+        if checksCameraAvailability && !ProfilePhotoSource.cameraIsAvailable {
             error = "The camera is unavailable. Choose a photo from your library."
         } else {
             showCamera = true
@@ -336,9 +336,27 @@ private struct InlineProfileCameraFlow<Camera: View>: View {
 
 
 @available(iOS 17, *)
-public extension ProfilePhotoButton where Camera == ProfilePhotoCameraPicker {
-    init(photos: PhotosService, profilePhotos: ProfilePhotoService, currentUser: @escaping () -> AuthUser?) {
-        self.init(photos: photos, currentUser: currentUser, camera: { ProfilePhotoCameraPicker(onCapture: $0) },
+public extension ProfilePhotoButton where Camera == ProfilePhotoCamera {
+    /// The complete SDK profile-photo flow. The camera and editor share one
+    /// presentation; apps supply only their account-specific save operations.
+    init(size: CGFloat = 88, showsActions: Bool = true, identifier: String = "profilePhotoButton",
+         menu: Bool = true, photos: PhotosService, currentUser: @escaping () -> AuthUser?,
+         displayName: @escaping (AuthUser) -> String = { $0.fullName ?? $0.username ?? "You" },
+         save: @escaping (UIImage) async -> String?, remove: @escaping () async -> String?) {
+        self.init(size: size, showsActions: showsActions, identifier: identifier, menu: menu,
+                  cameraKeepsPresentation: true, photos: photos, currentUser: currentUser,
+                  displayName: displayName, camera: { ProfilePhotoCamera(onCapture: $0) },
+                  save: save, remove: remove)
+        checksCameraAvailability = true
+    }
+
+    /// The same flow when the app uses `ProfilePhotoService` directly.
+    init(size: CGFloat = 88, showsActions: Bool = true, identifier: String = "profilePhotoButton",
+         menu: Bool = true, photos: PhotosService, profilePhotos: ProfilePhotoService,
+         currentUser: @escaping () -> AuthUser?,
+         displayName: @escaping (AuthUser) -> String = { $0.fullName ?? $0.username ?? "You" }) {
+        self.init(size: size, showsActions: showsActions, identifier: identifier, menu: menu,
+                  photos: photos, currentUser: currentUser, displayName: displayName,
                   save: { image in
                       if case .failure(let error) = await profilePhotos.setProfilePhoto(image) { return error.userFacingMessage }
                       return nil
@@ -346,7 +364,6 @@ public extension ProfilePhotoButton where Camera == ProfilePhotoCameraPicker {
                       if case .failure(let error) = await profilePhotos.removeProfilePhoto() { return error.userFacingMessage }
                       return nil
                   })
-        usesSystemCamera = true
     }
 }
 #endif

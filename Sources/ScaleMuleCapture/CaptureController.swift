@@ -133,10 +133,12 @@ public final class CaptureController: NSObject, ObservableObject {
 
     /// Prepare the movie output before reporting the dual-purpose camera ready.
     /// Photo-only callers keep the photo preset and never attach a microphone.
-    public init(maxVideoSeconds: Double = 60, minClipSeconds: Double = 0.3, preparesVideo: Bool = false) {
+    public init(maxVideoSeconds: Double = 60, minClipSeconds: Double = 0.3, preparesVideo: Bool = false,
+                initialCameraPosition: AVCaptureDevice.Position = .back) {
         self.preparesVideo = preparesVideo
         self.maxVideoSeconds = maxVideoSeconds
         self.minClipSeconds = minClipSeconds
+        self.currentCameraPosition = initialCameraPosition
         self.lifecycle = CaptureSessionLifecycle(isBackgrounded: UIApplication.shared.applicationState == .background)
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(sessionRuntimeError(_:)), name: AVCaptureSession.runtimeErrorNotification, object: session)
