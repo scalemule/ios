@@ -5,6 +5,24 @@ import ScaleMuleTestHelpers
 @testable import ScaleMuleCommerce
 
 final class CommerceTests: XCTestCase {
+    func testEarningsReadsTheSignedInCreatorsBook() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings")
+            XCTAssertNil(request.url?.query)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            return TestFixtures.envelopedResponse(json: #"""
+                {"currency_code":"USD","billing_mode":"test","pending_minor":0,
+                 "available_minor":700,"withdrawal_minimum_minor":1000,"amount_to_minimum_minor":300}
+                """#)
+        }
+        let result = await EarningsService(client: commerce.client).summary()
+        let summary = try XCTUnwrap(result.data)
+        XCTAssertEqual(summary.availableMinor, 700)
+        XCTAssertEqual(summary.amountToMinimumMinor, 300)
+    }
+
     static let product = #"{"id":"019b0000-0000-7000-8000-000000000001","sku":"wave","display_name":"Wave","description":"A little hello","kind":"both","artwork_url":"https://example.com/wave.png","animation_url":null,"version":1,"currency_code":"COIN","unit_price_minor":10}"#
     static let gift = #"{"id":"019b0000-0000-7000-8000-000000000002","sender_id":"sender","recipient_id":"recipient","product_id":"019b0000-0000-7000-8000-000000000001","environment":"Sandbox","quantity":1,"total_minor":10,"currency_code":"COIN","status":"delivered","product_snapshot":{"display_name":"Wave","artwork_url":"https://example.com/wave.png","animation_url":null,"kind":"both"},"created_at":"2026-11-24T10:00:00Z","delivered_at":"2026-11-24T10:00:01Z"}"#
     private func signedIn() async throws -> CommerceService {
