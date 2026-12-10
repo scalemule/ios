@@ -92,4 +92,94 @@ final class AnalyticsEventsTests: XCTestCase {
         XCTAssertTrue(agent.contains("iPhone18,2"), agent)
         XCTAssertFalse(agent.lowercased().contains("scalemule-sdk"), agent)
     }
+
+    func testFailedBatchSurvivesRestartAndIsRemovedOnlyAfterSuccess() async {
+        let (app, session) = createTestClient()
+        let defaults = freshDefaults()
+        let firstAttempt = expectation(description: "failed request")
+        let retry = expectation(description: "retried request")
+        nonisolated(unsafe) var attempts = 0
+        MockURLProtocol.requestHandler = { _ in
+            attempts += 1
+            if attempts == 1 {
+                firstAttempt.fulfill()
+                return TestFixtures.mockResponse(statusCode: 503, json: #"{"error":"unavailable"}"#)
+            }
+            retry.fulfill()
+            return TestFixtures.envelopedResponse(json: "{\"tracked\": 1}")
+        }
+        defer { MockURLProtocol.requestHandler = nil }
+
+        let events = AnalyticsEvents(client: app.client, defaults: defaults)
+        events.emit("post_published", ["media_type": "photo"])
+        for _ in 0..<30 {
+            if await events.pendingCount == 1 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await events.flush()
+        await fulfillment(of: [firstAttempt], timeout: 5)
+        let retainedCount = await events.pendingCount
+        XCTAssertEqual(retainedCount, 1)
+
+        let otherApp = ScaleMuleApp(
+            config: Configuration(apiKey: "pk_test_other", environment: .development, maxRetries: 0),
+            urlSession: session
+        )
+        let otherTenantCount = await AnalyticsEvents(client: otherApp.client, defaults: defaults).pendingCount
+        XCTAssertEqual(otherTenantCount, 0, "queued events must not cross app API keys")
+
+        let restored = AnalyticsEvents(client: app.client, defaults: defaults)
+        await fulfillment(of: [retry], timeout: 5)
+        for _ in 0..<30 {
+            if await restored.pendingCount == 0 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let restoredCount = await restored.pendingCount
+        XCTAssertEqual(restoredCount, 0)
+        XCTAssertNil(defaults.data(forKey: AnalyticsEvents.pendingEventsKey(for: app.client)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]]
+        }?.first)
+    }
+
+    func testBufferedEventsKeepTheirOriginalSessionIdentity() async throws {
+        let (app, _) = createTestClient()
+        let defaults = freshDefaults()
+        let sent = expectation(description: "two sessions sent")
+        nonisolated(unsafe) var batches: [[String: Any]] = []
+        MockURLProtocol.requestHandler = { request in
+            let data = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open(); defer { stream.close() }
+                var out = Data(); var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                return out
+            } ?? Data()
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            batches = body?["events"] as? [[String: Any]] ?? []
+            sent.fulfill()
+            return TestFixtures.envelopedResponse(json: "{\"tracked\": 2}")
+        }
+        defer { MockURLProtocol.requestHandler = nil }
+
+        let events = AnalyticsEvents(client: app.client, defaults: defaults)
+        events.emit("session_start")
+        for _ in 0..<30 {
+            if await events.pendingCount == 1 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        defaults.set(Date().addingTimeInterval(-31 * 60), forKey: AnalyticsEvents.lastEventKey)
+        events.emit("post_published")
+        for _ in 0..<30 {
+            if await events.pendingCount == 2 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await events.flush()
+        await fulfillment(of: [sent], timeout: 5)
+        XCTAssertEqual(batches.count, 2)
+        XCTAssertNotEqual(batches[0]["session_id"] as? String, batches[1]["session_id"] as? String)
+        XCTAssertEqual(batches[0]["anonymous_id"] as? String, batches[1]["anonymous_id"] as? String)
+    }
 }
