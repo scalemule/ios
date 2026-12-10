@@ -54,6 +54,8 @@ DirectConversationScreen(peer: player, session: session.messaging)
 
 `MediaCaptureScreen(queue: queue)` offers capture, library import, editing and queued publishing. For a custom publishing flow, present the same editors with a `policy` view and your own submission callback. Supply `looks` to change the available filters. `ProfilePhotoButton(photos: photos, profilePhotos: service, currentUser: { viewer })` offers the camera, library, crop, filters and removal. Key the control by viewer ID when switching accounts.
 
+For a custom profile camera, set `cameraKeepsPresentation: true` on `ProfilePhotoButton` and have the camera call its capture callback **without dismissing on success**. The SDK replaces the camera with the editor inside the same full-screen cover; Cancel may still dismiss the camera. The convenience initializer with the system camera retains its earlier presentation behavior for compatibility. A physical iPhone test found that closing a camera cover and opening an editor cover took about nine seconds before editor construction; keeping one cover opened the editor in under 0.2 seconds in two runs. Verify shutter-to-editor time on a real device as well as the simulator editing flow before shipping a new camera integration.
+
 Apps pin a verified SDK revision and ship a new build to deliver SDK changes to installed devices. `Tools/update-app-pins.py` updates multiple Xcode project pins together.
 
 ## Modules

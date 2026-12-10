@@ -258,7 +258,7 @@ public actor PhotoRenderer {
     private let source: UIImage
     private var preview: CIImage?
     private var thumbnailBase: CIImage?
-    private var enhancement: [CIFilter] = []
+    private var enhancement: [CIFilter]?
 
     public init(source: UIImage) {
         self.source = source
@@ -276,12 +276,19 @@ public actor PhotoRenderer {
         let screen = full.scaled(toMaxSide: 1600)
         preview = screen
         thumbnailBase = screen.scaled(toMaxSide: 220)
-        enhancement = PhotoLookEngine.enhancement(for: screen)
+    }
+
+    private func enhancementFilters(for edits: PhotoEdits) -> [CIFilter] {
+        guard edits.enhance, let preview else { return [] }
+        if let enhancement { return enhancement }
+        let filters = PhotoLookEngine.enhancement(for: preview)
+        enhancement = filters
+        return filters
     }
 
     public func renderPreview(_ edits: PhotoEdits) -> UIImage? {
         prepare()
-        guard let preview, let cgImage = PhotoLookEngine.render(edits.apply(to: preview, enhancement: enhancement)) else { return nil }
+        guard let preview, let cgImage = PhotoLookEngine.render(edits.apply(to: preview, enhancement: enhancementFilters(for: edits))) else { return nil }
         return UIImage(cgImage: cgImage)
     }
 
@@ -294,7 +301,7 @@ public actor PhotoRenderer {
             guard !Task.isCancelled else { break }
             var variant = edits
             variant.look = look
-            if let cgImage = PhotoLookEngine.render(variant.apply(to: thumbnailBase, enhancement: enhancement)) {
+            if let cgImage = PhotoLookEngine.render(variant.apply(to: thumbnailBase, enhancement: enhancementFilters(for: variant))) {
                 thumbnails[look] = UIImage(cgImage: cgImage)
             }
         }
@@ -307,7 +314,7 @@ public actor PhotoRenderer {
         guard !edits.isOriginal else { return source }
         prepare()
         guard let full = Self.upright(source)?.scaled(toMaxSide: maxSide),
-              let cgImage = PhotoLookEngine.render(edits.apply(to: full, enhancement: enhancement)) else { return source }
+              let cgImage = PhotoLookEngine.render(edits.apply(to: full, enhancement: enhancementFilters(for: edits))) else { return source }
         return UIImage(cgImage: cgImage)
     }
 }

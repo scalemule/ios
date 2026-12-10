@@ -228,10 +228,18 @@ public struct MediaPhotoEditor<Accessory: View, Policy: View>: View {
         ZStack {
             Group {
                 if isProfilePhoto {
-                    // The picture moves under the circle: drag to move it,
-                    // pinch to zoom. What is inside the circle is the picture.
-                    CropCanvas(image: rendered ?? image, crop: crop, revision: cropRevision, circular: true) { crop.rect = $0 }
-                        .frame(maxWidth: 460)
+                    if let rendered {
+                        // The camera image may be 12 MP. Never decode it in a
+                        // UIKit crop view while presenting the editor; use the
+                        // screen-sized preview prepared off the main thread.
+                        CropCanvas(image: rendered, crop: crop, revision: cropRevision, circular: true) { crop.rect = $0 }
+                            .frame(maxWidth: 460)
+                    } else {
+                        ProgressView("Preparing photo…")
+                            .tint(.white)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     Image(uiImage: croppedPreview ?? rendered ?? image)
                         .resizable()
