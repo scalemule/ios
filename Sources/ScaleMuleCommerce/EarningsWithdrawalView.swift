@@ -9,7 +9,8 @@ public struct EarningsWithdrawalView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var bank: EarningsWithdrawalMethod?
-    @State private var availableMinor: Int64
+    @State private var currentSummary: EarningsSummary?
+    private var availableMinor: Int64 { currentSummary?.availableMinor ?? summary.availableMinor }
     @State private var history: [EarningsWithdrawal] = []
     @State private var amountText = ""
     @State private var operationID = UUID()
@@ -22,7 +23,6 @@ public struct EarningsWithdrawalView: View {
     public init(service: EarningsService, summary: EarningsSummary) {
         self.service = service
         self.summary = summary
-        _availableMinor = State(initialValue: summary.availableMinor)
     }
 
     public var body: some View {
@@ -69,7 +69,7 @@ public struct EarningsWithdrawalView: View {
     @ViewBuilder
     private var amountRows: some View {
         switch bank?.state {
-        case "ready" where availableMinor >= summary.withdrawalMinimumMinor:
+        case "ready" where currentSummary?.canWithdrawToBank == true:
             TextField("Amount in USD", text: Binding(
                 get: { amountText },
                 set: { amountText = $0; operationID = UUID() }
@@ -77,7 +77,7 @@ public struct EarningsWithdrawalView: View {
                 .disabled(working)
             Button("Review withdrawal") { Task { await prepare() } }
                 .disabled(working || withdrawalMinor == nil)
-        case "setup_required":
+        case "setup_required" where currentSummary?.canWithdrawToBank == true:
             if bank?.onboardingAvailable == true {
                 Text("Continue on Stripe to verify your payout details.").foregroundStyle(.secondary)
                 Button("Set up bank withdrawals") { Task { await startBankSetup() } }
@@ -85,8 +85,8 @@ public struct EarningsWithdrawalView: View {
             } else {
                 Text("A verified Stripe bank account is required.").foregroundStyle(.secondary)
             }
-        case "below_minimum", "ready":
-            Text("You need \(currency(summary.withdrawalMinimumMinor)) in available earnings.")
+        case "below_minimum", "ready", "setup_required":
+            Text("You need \(currency(currentSummary?.withdrawalMinimumMinor ?? summary.withdrawalMinimumMinor)) in available earnings.")
                 .foregroundStyle(.secondary)
         default:
             Text("Bank withdrawals are unavailable.").foregroundStyle(.secondary)
@@ -116,12 +116,15 @@ public struct EarningsWithdrawalView: View {
               parts.count == 1 || (1...2).contains(parts[1].count),
               let dollars = Decimal(string: text, locale: .current) else { return nil }
         let cents = dollars * 100
-        guard cents >= Decimal(summary.withdrawalMinimumMinor),
+        guard let currentSummary, currentSummary.canWithdrawToBank,
+              cents >= Decimal(currentSummary.withdrawalMinimumMinor),
               cents <= Decimal(availableMinor), cents <= 99_999_999 else { return nil }
         return NSDecimalNumber(decimal: cents).int64Value
     }
 
     private func load() async {
+        loading = true
+        currentSummary = nil
         async let methods = service.withdrawalMethods()
         async let withdrawals = service.withdrawals()
         async let updatedSummary = service.summary()
@@ -130,7 +133,9 @@ public struct EarningsWithdrawalView: View {
         loading = false
         bank = methodResult.data?.first { $0.method == "bank" }
         if case .success(let entries) = withdrawalResult { history = entries }
-        if let updated = summaryResult.data { availableMinor = updated.availableMinor }
+        if let updated = summaryResult.data, updated.billingMode == summary.billingMode,
+           updated.currencyCode == summary.currencyCode { currentSummary = updated }
+        if currentSummary?.canWithdrawToBank != true { quote = nil }
         problem = methodResult.error == nil && withdrawalResult.error == nil && summaryResult.error == nil ? nil
             : "Couldn’t refresh withdrawals. Pull down to try again."
     }
@@ -150,7 +155,8 @@ public struct EarningsWithdrawalView: View {
     }
 
     private func startBankSetup() async {
-        guard !working else { return }
+        guard !working, currentSummary?.canWithdrawToBank == true,
+              bank?.state == "setup_required", bank?.onboardingAvailable == true else { return }
         working = true
         defer { working = false }
         let result = await service.startBankOnboarding()
