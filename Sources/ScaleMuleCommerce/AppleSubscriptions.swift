@@ -65,6 +65,7 @@ public final class AppleSubscriptionStore: ObservableObject {
 
     private let commerce: CommerceService
     private var token: UUID?
+    private var checkoutEnvironment: CommerceEnvironment?
     private var generation = UUID()
     private var offerGeneration = UUID()
     private var listener: Task<Void, Never>?
@@ -100,6 +101,7 @@ public final class AppleSubscriptionStore: ObservableObject {
         offerGeneration = UUID()
         offers = []
         token = nil
+        checkoutEnvironment = nil
         isLoading = false
         isPurchasing = false
         message = nil
@@ -113,6 +115,7 @@ public final class AppleSubscriptionStore: ObservableObject {
         let read = offerGeneration
         offers = []
         token = nil
+        checkoutEnvironment = nil
         message = nil
         isLoading = true
         defer { if offerGeneration == read { isLoading = false } }
@@ -127,6 +130,7 @@ public final class AppleSubscriptionStore: ObservableObject {
             let products = try await Product.products(for: value.products)
             guard offerGeneration == read, !Task.isCancelled else { return }
             token = value.appAccountToken
+            checkoutEnvironment = value.environment
             offers = products.filter { $0.type == .autoRenewable && value.products.contains($0.id) }
                 .sorted { $0.price < $1.price }
         } catch {
@@ -137,13 +141,21 @@ public final class AppleSubscriptionStore: ObservableObject {
 
     @discardableResult
     public func purchase(_ product: Product) async -> AppleSubscriptionReceipt? {
-        guard listener != nil, !isPurchasing, !isLoading, let token,
+        guard listener != nil, !isPurchasing, !isLoading, let token, let checkoutEnvironment,
               let offer = offers.first(where: { $0.id == product.id }) else { return nil }
         let run = generation
         isPurchasing = true
         message = nil
         defer { if generation == run { isPurchasing = false } }
         do {
+            let installation = try await AppTransaction.shared
+            guard generation == run, !Task.isCancelled else { return nil }
+            // A configured test plan must never open a production purchase sheet.
+            guard case .verified(let app) = installation, app.bundleID == bundleID,
+                  AppleGiftStore.commerceEnvironment(app.environment) == checkoutEnvironment else {
+                message = "The App Store account doesn’t match this subscription environment."
+                return nil
+            }
             let purchase = try await offer.purchase(options: [.appAccountToken(token)])
             guard generation == run, !Task.isCancelled else { return nil }
             switch purchase {
