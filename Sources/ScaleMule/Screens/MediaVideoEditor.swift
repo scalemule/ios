@@ -19,7 +19,9 @@ public struct MediaVideoEditor<Accessory: View, Policy: View>: View {
     private let onCancel: () -> Void
     private let onShare: (VideoEdit, String, String) -> Void
     @State private var edit: VideoEdit
-    @State private var looping = LoopingPlayer()
+    // Editor changes replace composition items. The feed's retained-frame output
+    // is for steady playback, where the loop keeps the same source.
+    @State private var looping = LoopingPlayer(keepsLastFrame: false)
     @State private var previewRevision = 0
     @State private var onScreen = false
     @State private var totalSeconds: Double = 0
