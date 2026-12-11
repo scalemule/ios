@@ -237,6 +237,17 @@ public enum PushPermission: String, Sendable {
                 osVersion: UIDevice.current.systemVersion,
                 timeZone: TimeZone.autoupdatingCurrent.identifier, defaultQuietHours: self.defaultQuietHours)
             guard case .success(let registration) = result else {
+                let error = result.error
+                let status = error?.statusCode.map(String.init) ?? "none"
+                let code = error?.code.rawValue ?? "unknown"
+                self.logger.error("Push token registration failed (HTTP: \(status), code: \(code))")
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--push-registration-diagnostics") {
+                    let stage = error?.message.hasPrefix("Failed to decode response") == true ? "response decoding" : "register request"
+                    self.fail("Couldn’t register this device for notifications [\(stage), HTTP \(status), \(code)].")
+                    return
+                }
+                #endif
                 self.fail("Couldn’t register this device for notifications. Please try again.")
                 return
             }
