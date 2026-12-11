@@ -191,6 +191,14 @@ public struct PhoneOtpResult: Sendable, Decodable {
     private enum CodingKeys: String, CodingKey {
         case message
         case expiresIn = "expires_in"
+        case expiresInSeconds = "expires_in_seconds"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        message = try values.decodeIfPresent(String.self, forKey: .message)
+        expiresIn = try values.decodeIfPresent(Int.self, forKey: .expiresInSeconds)
+            ?? values.decodeIfPresent(Int.self, forKey: .expiresIn)
     }
 }
 
