@@ -4,18 +4,18 @@ import CoreImage
 import Metal
 import UIKit
 
-/// A small, recent decoded frame behind AVPlayerLayer. AVFoundation can make
+/// One small decoded backing frame per playing queue item. AVFoundation can make
 /// that layer transparent for one display refresh between queue replicas even
 /// while isReadyForDisplay remains true. Keep the image until the viewing
 /// session ends; never replace it with an empty output at a loop boundary.
 @MainActor
 final class VideoFrameHold {
     var onFrame: ((UIImage) -> Void)?
-    var isVisible = false { didSet { updateClock() } }
+    var isVisible = false { didSet { updateFrame() } }
     private weak var player: AVPlayer?
-    private var displayLink: CADisplayLink?
+    private var observations = [NSKeyValueObservation]()
+    private weak var capturedItem: AVPlayerItem?
     private var rendering: Task<Void, Never>?
-    private var generation = 0
     private static let context: CIContext = {
         if let device = MTLCreateSystemDefaultDevice() {
             return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
@@ -24,44 +24,53 @@ final class VideoFrameHold {
         return CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
     }()
 
-    @MainActor private final class Tick: NSObject {
-        weak var owner: VideoFrameHold?
-        init(_ owner: VideoFrameHold) { self.owner = owner }
-        @objc func fire(_ link: CADisplayLink) { owner?.capture(link) }
-    }
-
     func attach(_ player: AVPlayer?) {
-        generation += 1
+        observations.removeAll()
         rendering?.cancel()
         rendering = nil
+        capturedItem = nil
         self.player = player
-        updateClock()
+        guard #available(iOS 18.0, *), let player, player.videoOutput != nil else { return }
+        observations = [
+            player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.updateFrame() }
+            },
+            player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.updateFrame() }
+            }
+        ]
+        updateFrame()
     }
 
-    private func updateClock() {
-        guard #available(iOS 18.0, *) else { return }
-        guard isVisible, player != nil else {
-            displayLink?.invalidate()
-            displayLink = nil
+    // This layer is visible only during a gap between queue replicas. Keep a
+    // frame from the beginning of each replica, where the next loop will start.
+    // Never run a display link or convert frames throughout normal playback.
+    private func updateFrame() {
+        guard isVisible, let player, player.timeControlStatus == .playing,
+              let item = player.currentItem, item !== capturedItem else {
+            rendering?.cancel()
+            rendering = nil
             return
         }
-        guard displayLink == nil else { return }
-        let link = CADisplayLink(target: Tick(self), selector: #selector(Tick.fire(_:)))
-        // Only the active player produces images. One bounded image and one
-        // in-flight conversion per surface; native playback keeps its full fps.
-        link.preferredFramesPerSecond = 12
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    private func capture(_ link: CADisplayLink) {
-        guard player?.rate != 0, rendering == nil, let player else { return }
-        let generation = generation
+        guard #available(iOS 18.0, *), player.videoOutput != nil, rendering == nil else { return }
         rendering = Task { [weak self] in
-            let image = await Self.image(from: player, hostTime: link.timestamp)
-            guard let self, self.generation == generation, !Task.isCancelled else { return }
-            self.rendering = nil
-            if let image { self.onFrame?(image) }
+            defer {
+                if !Task.isCancelled {
+                    self?.rendering = nil
+                    if player.currentItem !== item { self?.updateFrame() }
+                }
+            }
+            // Playing can precede the first drawable buffer. Retry only during
+            // startup, bounded even for streams that never supply video.
+            for delay in [0, 50, 100, 200, 400] {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled, player.currentItem === item, player.timeControlStatus == .playing else { return }
+                guard let image = await Self.image(from: player) else { continue }
+                guard !Task.isCancelled, let self, self.player === player, player.currentItem === item else { return }
+                self.capturedItem = item
+                self.onFrame?(image)
+                return
+            }
         }
     }
 
@@ -85,7 +94,6 @@ final class VideoFrameHold {
     }
 
     deinit {
-        displayLink?.invalidate()
         rendering?.cancel()
     }
 }

@@ -50,18 +50,39 @@ public struct FeedPreparationSource {
 @MainActor
 public final class AuthorizedMediaFeed: ObservableObject {
     @Published public var isVisible = false
-    private let photos = AuthorizedFeedPhotos(renewalCount: 2)
+    private let photos: AuthorizedFeedPhotos
     private let players: VideoPreloader
     private var photoChanges: AnyCancellable?
-    private struct VideoGrant { let id: String; let expires: ContinuousClock.Instant }
+    private final class VideoGrant {
+        let id: String
+        var expires: ContinuousClock.Instant
+        init(id: String, expires: ContinuousClock.Instant) {
+            self.id = id
+            self.expires = expires
+        }
+    }
     @Published private var grants = [String: VideoGrant]()
     private var checks = [String: Task<Void, Never>]()
     private let deferred = DeferredFeedRenewal<String>()
     private var upcoming = [String]()
+    private var renewing = Set<String>()
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private let sleepUntil: @MainActor (ContinuousClock.Instant) async -> Void
     private var lookahead = FeedPhotoLookahead<FeedMediaReference>()
     private var current: String?
 
-    public init(preloader: VideoPreloader? = nil) {
+    public convenience init(preloader: VideoPreloader? = nil) {
+        self.init(preloader: preloader, now: { .now }, sleepUntil: { deadline in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+        })
+    }
+
+    init(preloader: VideoPreloader?, now: @escaping @MainActor () -> ContinuousClock.Instant,
+         sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async -> Void) {
+        self.now = now
+        self.sleepUntil = sleepUntil
+        photos = AuthorizedFeedPhotos(authorizationAvailable: true, lifetime: .seconds(15),
+                                      renewalCount: 2, now: now, sleepUntil: sleepUntil)
         players = preloader ?? VideoPreloader()
         photoChanges = photos.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
@@ -74,50 +95,80 @@ public final class AuthorizedMediaFeed: ObservableObject {
     }
 
     public func prepare(_ references: [FeedMediaReference], using source: FeedPreparationSource) {
-        let photoRefs = references.compactMap(\.photo)
-        photos.prepare(photoRefs, limit: lookahead.photoLimit, authorize: { ref in
+        preparePage(references, using: source)
+    }
+
+    // Keep nil slots in the pager. Skipping an unpreparable item must not turn
+    // a distant video into an adjacent one or expand the shared travel window.
+    func preparePage(_ references: [FeedMediaReference?], using source: FeedPreparationSource,
+                     budget override: FeedPreparationBudget? = nil) {
+        let budget = override ?? lookahead.budget()
+        let page = references.prefix(budget.distance)
+        let neighbors = page.prefix(budget.renewals)
+        photos.prepare(page.compactMap { $0?.photo }, limit: budget.distance,
+                       neighbors: Set(neighbors.compactMap { $0?.photo }), authorize: { ref in
             guard let grant = await source.authorize(ref.postID), grant.videoId == nil else { return nil }
             return grant.photoId
         }, load: source.loadPublicPhoto)
         var seen = Set<String>()
-        let videoPosts = references.compactMap(\.videoPost)
-        upcoming = Array(videoPosts.filter { seen.insert($0).inserted }.prefix(max(0, players.capacity)))
-        deferred.promote(upcoming.prefix(2))
+        let videoPosts = page.compactMap { $0?.videoPost }
+        let capacity = max(0, min(players.capacity, budget.videos))
+        upcoming = Array(videoPosts.filter { seen.insert($0).inserted }.prefix(capacity))
+        renewing = Set(neighbors.compactMap { $0?.videoPost }).intersection(upcoming)
+        deferred.promote(renewing)
         var retained = Set(upcoming)
         if let current { retained.insert(current) }
         for code in checks.keys.filter({ !retained.contains($0) }) {
             checks.removeValue(forKey: code)?.cancel()
-            grants.removeValue(forKey: code)
+            if grants[code] != nil { grants.removeValue(forKey: code) }
         }
         updatePlayers(source.videos)
         for code in upcoming where checks[code] == nil {
-            checks[code] = Task { [weak self] in
-                defer { if !Task.isCancelled { self?.checks[code] = nil } }
-                while !Task.isCancelled {
-                    guard let grant = await source.authorize(code), !Task.isCancelled, grant.photoId == nil,
-                          let id = grant.videoId, UUID(uuidString: id) != nil else { break }
-                    let expires = ContinuousClock.now.advanced(by: .seconds(15))
-                    self?.grants[code] = VideoGrant(id: id, expires: expires)
-                    self?.updatePlayers(source.videos)
-                    // Expire independently if renewing the nearest video stalls.
-                    let expiry = Task { [weak self] in
-                        try? await Task.sleep(until: expires, clock: .continuous)
-                        guard !Task.isCancelled, self?.grants[code]?.expires == expires else { return }
+            checks[code] = Task(priority: .utility) { [weak self, now, sleepUntil] in
+                var expiry: Task<Void, Never>?
+                defer {
+                    expiry?.cancel()
+                    if !Task.isCancelled {
+                        self?.checks[code] = nil
                         self?.removeGrant(code, videos: source.videos)
                     }
-                    try? await Task.sleep(until: expires - .seconds(5), clock: .continuous)
-                    if self?.upcoming.prefix(2).contains(code) != true {
-                        await self?.deferred.wait(for: code, until: expires)
-                    }
-                    if Task.isCancelled { expiry.cancel(); return }
-                    if self?.upcoming.prefix(2).contains(code) != true { expiry.cancel(); break }
                 }
-                if !Task.isCancelled { self?.removeGrant(code, videos: source.videos) }
+                var previous: VideoGrant?
+                while !Task.isCancelled {
+                    guard let grant = await source.authorize(code), !Task.isCancelled, grant.photoId == nil,
+                          let id = grant.videoId, UUID(uuidString: id) != nil else { return }
+                    let received = now()
+                    let expires = received.advanced(by: .seconds(15))
+                    if let previous {
+                        // Unchanged grants update the clock only. A late or changed
+                        // decision cannot revive an expired player or poster.
+                        guard previous.id == id, received < previous.expires,
+                              self?.grants[code] === previous else { return }
+                        previous.expires = expires
+                    } else {
+                        previous = VideoGrant(id: id, expires: expires)
+                        self?.grants[code] = previous
+                        self?.updatePlayers(source.videos)
+                    }
+                    expiry?.cancel()
+                    expiry = Task { [weak self] in
+                        await sleepUntil(expires)
+                        guard !Task.isCancelled, self?.grants[code]?.expires == expires else { return }
+                        self?.checks.removeValue(forKey: code)?.cancel()
+                        self?.removeGrant(code, videos: source.videos)
+                    }
+                    await sleepUntil(expires - .seconds(5))
+                    if self?.renewing.contains(code) != true {
+                        await self?.deferred.wait(for: code, until: expires, sleepUntil: sleepUntil)
+                    }
+                    guard !Task.isCancelled, self?.renewing.contains(code) == true, now() < expires else { return }
+                }
             }
         }
     }
 
     private func removeGrant(_ code: String, videos: VideosService) {
+        guard grants[code] != nil else { return }
         grants.removeValue(forKey: code)
         updatePlayers(videos)
     }
@@ -130,7 +181,7 @@ public final class AuthorizedMediaFeed: ObservableObject {
     public func photo(for ref: FeedPhotoReference) -> UIImage? { photos.image(for: ref) }
 
     public func posterID(for postID: String) -> String? {
-        guard let grant = grants[postID], .now < grant.expires else { return nil }
+        guard let grant = grants[postID], now() < grant.expires else { return nil }
         return grant.id
     }
 
@@ -151,7 +202,8 @@ public final class AuthorizedMediaFeed: ObservableObject {
         lookahead = FeedPhotoLookahead()
         for task in checks.values { task.cancel() }
         checks.removeAll()
-        grants.removeAll()
+        if !grants.isEmpty { grants.removeAll() }
+        renewing.removeAll()
         current = nil
         upcoming.removeAll()
         players.clear()
@@ -168,7 +220,7 @@ public extension MediaFeedPager {
          @ViewBuilder content: @escaping (Item, Bool) -> Content) {
         self.init(items: items, activeID: activeID, isVisible: isVisible, preparationRevision: preparationRevision,
                   maximumZoom: maximumZoom, lookaheadPolicy: .directionOfTravel, activate: { preparation.activate($0.flatMap(reference)) },
-                  prepare: { preparation.prepare($0.compactMap(reference), using: source) }, cancel: preparation.cancel,
+                  prepare: { preparation.preparePage($0.map(reference), using: source) }, cancel: preparation.cancel,
                   suspend: preparation.suspend,
                   onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom, content: content)
     }

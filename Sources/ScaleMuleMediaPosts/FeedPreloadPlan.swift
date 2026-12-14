@@ -6,7 +6,12 @@ public struct FeedPreloadPlan {
     public let videos: [MediaPost]
 
     public init(upcoming: [MediaPost], incoming: MediaPost?, allowIncoming: Bool, photoLimit: Int = 4) {
+        self.init(upcoming: upcoming, incoming: incoming, allowIncoming: allowIncoming, photoLimit: photoLimit, videoLimit: 4)
+    }
+
+    init(upcoming: [MediaPost], incoming: MediaPost?, allowIncoming: Bool, photoLimit: Int, videoLimit: Int) {
         func choose(video: Bool, limit: Int) -> [MediaPost] {
+            guard limit > 0 else { return [] }
             var seen = Set<String>()
             let next = upcoming.filter { $0.isVideo == video && seen.insert($0.mediaId).inserted }
             guard allowIncoming, let incoming, incoming.isVideo == video,
@@ -16,6 +21,6 @@ public struct FeedPreloadPlan {
             return Array(next.prefix(limit - 1)) + [incoming]
         }
         photos = choose(video: false, limit: min(6, max(1, photoLimit)))
-        videos = choose(video: true, limit: 4)
+        videos = choose(video: true, limit: videoLimit)
     }
 }

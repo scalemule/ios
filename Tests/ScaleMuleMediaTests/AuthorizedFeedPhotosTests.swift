@@ -1,4 +1,5 @@
 #if os(iOS)
+import Combine
 import UIKit
 import XCTest
 import ScaleMuleTestHelpers
@@ -205,12 +206,12 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         let start = ContinuousClock.now
         window.activate("first", at: start)
         window.activate("first", at: start + .milliseconds(50))
-        XCTAssertEqual(window.limit(constrained: false), 4)
+        XCTAssertEqual(window.budget(lowPower: false, thermal: .nominal).distance, 4)
         window.activate("second", at: start + .milliseconds(330))
-        XCTAssertEqual(window.limit(constrained: false), 6)
-        XCTAssertEqual(window.limit(constrained: true), 3)
+        XCTAssertEqual(window.budget(lowPower: false, thermal: .nominal).distance, 6)
+        XCTAssertEqual(window.budget(lowPower: true, thermal: .nominal).distance, 3)
         window.activate("third", at: start + .seconds(3))
-        XCTAssertEqual(window.limit(constrained: false), 4)
+        XCTAssertEqual(window.budget(lowPower: false, thermal: .nominal).distance, 4)
     }
 
     func testExpandedPhotoWindowCapsGrantsAndDropsDistantFramesWhenItShrinks() async throws {
@@ -251,6 +252,132 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.posterID(for: "movie"))
         window.cancel()
         XCTAssertNil(window.photo(for: post))
+    }
+
+    func testMixedWindowRenewsOnlyTheTwoClosestPositionsWithoutPublishingUnchangedFrames() async throws {
+        let (app, _) = createTestClient()
+        let clock = Clock()
+        let feed = AuthorizedMediaFeed(preloader: nil, now: { clock.now }, sleepUntil: clock.sleep(until:))
+        defer { feed.cancel() }
+        let image = UIImage()
+        let farther = FeedPhotoReference(postID: "farther", photoID: "far")
+        let video = UUID().uuidString
+        var checks = [String: Int]()
+        var emissions = 0
+        let token = feed.objectWillChange.sink { emissions += 1 }
+        defer { token.cancel() }
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { id in
+            checks[id, default: 0] += 1
+            if id == self.post.postID { return FeedMediaGrant(photoId: self.post.photoID) }
+            if id == farther.postID { return FeedMediaGrant(photoId: farther.photoID) }
+            return FeedMediaGrant(videoId: video)
+        }, loadPublicPhoto: { _ in image })
+        let budget = FeedPreparationBudget(rapid: false, lowPower: false, thermal: .nominal)
+        feed.preparePage([.photo(post), .video(postID: "previous"), .photo(farther), nil, .video(postID: "distant")],
+                         using: source, budget: budget)
+        try await waitFor { feed.photo(for: self.post) === image && feed.photo(for: farther) === image &&
+            feed.posterID(for: "previous") == video }
+        XCTAssertEqual(emissions, 3)
+        clock.now += .seconds(10)
+        try await waitFor { checks[self.post.postID] == 2 && checks["previous"] == 2 }
+        XCTAssertEqual(emissions, 3, "renewing an unchanged grant must not reconfigure the pager")
+        clock.now += .seconds(5)
+        try await waitFor { emissions == 4 }
+        XCTAssertNil(feed.photo(for: farther))
+        XCTAssertTrue(feed.photo(for: post) === image)
+        XCTAssertEqual(feed.posterID(for: "previous"), video)
+        XCTAssertEqual(checks[farther.postID], 1)
+        XCTAssertNil(checks["distant"], "nil slots still count toward travel distance")
+    }
+
+    func testLatePositiveRenewalsCannotRestoreExpiredPhotosOrVideo() async throws {
+        let (app, _) = createTestClient()
+        let clock = Clock()
+        let feed = AuthorizedMediaFeed(preloader: nil, now: { clock.now }, sleepUntil: clock.sleep(until:))
+        defer { feed.cancel() }
+        let video = UUID().uuidString
+        var checked = Set<String>()
+        var waiting = [CheckedContinuation<Void, Never>]()
+        var emissions = 0
+        let token = feed.objectWillChange.sink { emissions += 1 }
+        defer { token.cancel() }
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { id in
+            if !checked.insert(id).inserted { await withCheckedContinuation { waiting.append($0) } }
+            return id == self.post.postID ? FeedMediaGrant(photoId: self.post.photoID) : FeedMediaGrant(videoId: video)
+        }, loadPublicPhoto: { _ in UIImage() })
+        let budget = FeedPreparationBudget(rapid: false, lowPower: false, thermal: .nominal)
+        feed.preparePage([.photo(post), .video(postID: "video")], using: source, budget: budget)
+        try await waitFor { emissions == 2 }
+        clock.now += .seconds(10)
+        try await waitFor { waiting.count == 2 }
+        clock.now += .seconds(5)
+        try await waitFor { emissions == 4 }
+        XCTAssertNil(feed.photo(for: post))
+        XCTAssertNil(feed.posterID(for: "video"))
+        for request in waiting { request.resume() }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(feed.photo(for: post))
+        XCTAssertNil(feed.posterID(for: "video"))
+        XCTAssertEqual(emissions, 4)
+    }
+
+    func testRevokedOrReplacedVideoIsRemovedBeforeItsDeadline() async throws {
+        let (app, _) = createTestClient()
+        let clock = Clock()
+        let feed = AuthorizedMediaFeed(preloader: nil, now: { clock.now }, sleepUntil: clock.sleep(until:))
+        defer { feed.cancel() }
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        var checked = Set<String>()
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { id in
+            if checked.insert(id).inserted { return FeedMediaGrant(videoId: id == "first" ? first : second) }
+            return id == "first" ? nil : FeedMediaGrant(videoId: UUID().uuidString)
+        }, loadPublicPhoto: { _ in XCTFail("unexpected photo"); return nil })
+        let budget = FeedPreparationBudget(rapid: false, lowPower: false, thermal: .nominal)
+        feed.preparePage([.video(postID: "first"), .video(postID: "second")], using: source, budget: budget)
+        try await waitFor { feed.posterID(for: "first") == first && feed.posterID(for: "second") == second }
+        clock.now += .seconds(10)
+        try await waitFor { feed.posterID(for: "first") == nil && feed.posterID(for: "second") == nil }
+    }
+
+    func testThermalPressurePrunesSpeculativeWorkButKeepsTheActiveHandoffUntilExpiry() async throws {
+        let (app, _) = createTestClient()
+        let clock = Clock()
+        let feed = AuthorizedMediaFeed(preloader: nil, now: { clock.now }, sleepUntil: clock.sleep(until:))
+        defer { feed.cancel() }
+        var checks = [String: Int]()
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { id in
+            checks[id, default: 0] += 1
+            return id == self.post.postID ? FeedMediaGrant(photoId: self.post.photoID) : FeedMediaGrant(videoId: UUID().uuidString)
+        }, loadPublicPhoto: { _ in UIImage() })
+        let refs: [FeedMediaReference?] = [.video(postID: "next"), .photo(post), .video(postID: "later"), .video(postID: "far")]
+        feed.preparePage(refs, using: source, budget: .init(rapid: true, lowPower: false, thermal: .nominal))
+        try await waitFor { feed.posterID(for: "next") != nil && feed.posterID(for: "later") != nil &&
+            feed.photo(for: self.post) != nil }
+        XCTAssertNil(checks["far"])
+        feed.activate(.video(postID: "next"))
+        feed.preparePage(Array(refs.dropFirst()), using: source, budget: .init(rapid: true, lowPower: false, thermal: .serious))
+        XCTAssertNotNil(feed.posterID(for: "next"))
+        XCTAssertNil(feed.posterID(for: "later"))
+        XCTAssertNotNil(feed.photo(for: post))
+        feed.preparePage(Array(refs.dropFirst()), using: source, budget: .init(rapid: true, lowPower: false, thermal: .critical))
+        XCTAssertNil(feed.photo(for: post))
+        XCTAssertNotNil(feed.posterID(for: "next"))
+        clock.now += .seconds(15)
+        XCTAssertNil(feed.posterID(for: "next"))
+        XCTAssertEqual(checks.count, 3)
+        XCTAssertTrue(checks.values.allSatisfy { $0 == 1 })
+    }
+
+    func testBudgetCapsVideoSlotsAndStationaryRenewalsUnderPressure() {
+        let cases: [(Bool, ProcessInfo.ThermalState, [Int])] = [
+            (false, .nominal, [6, 2, 2]), (true, .nominal, [3, 1, 1]),
+            (false, .fair, [3, 1, 1]), (false, .serious, [2, 0, 0]), (true, .critical, [0, 0, 0])
+        ]
+        for (lowPower, thermal, expected) in cases {
+            let budget = FeedPreparationBudget(rapid: true, lowPower: lowPower, thermal: thermal)
+            XCTAssertEqual([budget.distance, budget.videos, budget.renewals], expected)
+        }
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {
