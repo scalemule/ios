@@ -1,7 +1,30 @@
 #if os(iOS)
 import Foundation
 
-/// Shared cadence and resource budget for native Social and custom authorized feeds.
+/// One travel window shared by photos and videos. Positions are counted before
+/// filtering by media type so a distant post cannot become an idle neighbor.
+struct FeedPreparationBudget: Equatable {
+    let distance: Int
+    let videos: Int
+    let renewals: Int
+
+    init(rapid: Bool, lowPower: Bool, thermal: ProcessInfo.ThermalState) {
+        switch thermal {
+        case .critical:
+            (distance, videos, renewals) = (0, 0, 0)
+        case .serious:
+            (distance, videos, renewals) = (2, 0, 0)
+        case .fair:
+            (distance, videos, renewals) = (3, 1, 1)
+        case .nominal:
+            (distance, videos, renewals) = lowPower ? (3, 1, 1) : (rapid ? 6 : 4, 2, 2)
+        @unknown default:
+            (distance, videos, renewals) = (2, 0, 0)
+        }
+    }
+}
+
+/// Shared cadence for native Social and custom authorized feeds.
 struct FeedPhotoLookahead<Selection: Equatable> {
     private var selected: Selection?
     private var lastSelection: ContinuousClock.Instant?
@@ -14,14 +37,9 @@ struct FeedPhotoLookahead<Selection: Equatable> {
         selected = selection
     }
 
-    func limit(constrained: Bool) -> Int {
-        if constrained { return 3 }
-        return rapid ? 6 : 4
-    }
-
-    var photoLimit: Int {
-        let device = ProcessInfo.processInfo
-        return limit(constrained: device.isLowPowerModeEnabled || device.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+    func budget(lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+                thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) -> FeedPreparationBudget {
+        FeedPreparationBudget(rapid: rapid, lowPower: lowPower, thermal: thermal)
     }
 }
 
@@ -48,7 +66,7 @@ final class DeferredFeedRenewal<Key: Hashable> {
         if waiting[key] == timer { waiting[key] = nil }
     }
 
-    func promote(_ neighbors: ArraySlice<Key>) {
+    func promote(_ neighbors: Set<Key>) {
         for key in neighbors { waiting.removeValue(forKey: key)?.cancel() }
     }
 }
