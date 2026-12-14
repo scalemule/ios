@@ -73,6 +73,38 @@ final class VideoHandoffTests: XCTestCase {
     }
 
     @MainActor
+    func testOneBackingFramePerPlayingItemWithoutPollingDuringPlaybackOrPause() async throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("Player-level frame output requires iOS 18") }
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-continuous", withExtension: "mov",
+                                                   subdirectory: "Fixtures"))
+        let loop = LoopingPlayer()
+        loop.player.isMuted = true
+        let hold = VideoFrameHold()
+        defer { hold.attach(nil); loop.stop() }
+        var frames = 0
+        hold.onFrame = { _ in frames += 1 }
+        hold.attach(loop.player)
+        hold.isVisible = true
+        loop.load(clip)
+        let ready = await loop.prepareStart()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(frames, 0)
+        loop.player.play()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while frames == 0, .now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(frames, 1)
+        let initial = loop.player.currentTime().seconds
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertGreaterThan(loop.player.currentTime().seconds, initial)
+        loop.player.pause()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(frames, 1)
+        loop.player.play()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(frames, 1, "resuming the same item should keep its existing backing frame")
+    }
+
+    @MainActor
     func testLayerReadinessRequiresAnActualFirstFrameAndResetsForAnotherPlayer() async throws {
         let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
         let first = LoopingPlayer(), second = LoopingPlayer()
@@ -111,7 +143,7 @@ final class VideoHandoffTests: XCTestCase {
             let held = try XCTUnwrap(view.retainedFrame, "retain an actual decoded frame behind the video surface")
             XCTAssertGreaterThan(held.size.height, held.size.width, "apply the portrait track's display transform")
             XCTAssertLessThanOrEqual(max(held.size.width, held.size.height), 960)
-            // The display-link callback and the native loop notification are independent.
+            // The backing frame and the native loop notification are independent.
             // Observe both before inspecting the backing image on a virtual display.
             let frameDeadline = ContinuousClock.now.advanced(by: .seconds(12))
             while loopCount < 2 || view.retainedFrame == nil || view.retainedFrame === held {

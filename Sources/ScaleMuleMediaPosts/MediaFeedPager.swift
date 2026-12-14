@@ -130,9 +130,10 @@ private final class PostPreparation: ObservableObject {
 
     func prepare(_ posts: [MediaPost], incoming: MediaPost?, videos: VideosService) {
         let device = ProcessInfo.processInfo
-        let plan = FeedPreloadPlan(upcoming: posts, incoming: incoming,
+        let budget = lookahead.budget()
+        let plan = FeedPreloadPlan(upcoming: Array(posts.prefix(budget.distance)), incoming: incoming,
                                    allowIncoming: !device.isLowPowerModeEnabled && device.thermalState == .nominal,
-                                   photoLimit: lookahead.photoLimit)
+                                   photoLimit: budget.distance, videoLimit: budget.videos)
         photos.prefetch(plan.photos.map { ($0.mediaId, RemotePhotoView.requestWidth(wide: $0.isLandscape)) },
                         preserving: activePhoto)
         players.preload(plan.videos.map(\.mediaId), videos: videos)
