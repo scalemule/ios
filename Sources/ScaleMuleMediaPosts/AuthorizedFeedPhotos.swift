@@ -18,6 +18,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
     private struct Frame { let image: UIImage; let expires: ContinuousClock.Instant }
     @Published private var frames = [FeedPhotoReference: Frame]()
     private var work = [FeedPhotoReference: Task<Void, Never>]()
+    private let deferred = DeferredFeedRenewal<FeedPhotoReference>()
     private var photoLimit = 3
     private var upcoming = [FeedPhotoReference]()
     private var current: FeedPhotoReference?
@@ -71,6 +72,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
         var seen = Set<String>()
         photoLimit = min(6, max(1, limit))
         upcoming = Array(next.filter { seen.insert($0.postID).inserted }.prefix(photoLimit))
+        deferred.promote(upcoming.prefix(renewalCount))
         var wanted = Set(upcoming)
         if let current { wanted.insert(current) }
         for (ref, task) in work where !wanted.contains(ref) {
@@ -121,7 +123,7 @@ public final class AuthorizedFeedPhotos: ObservableObject {
             defer { expiry.cancel() }
             await sleepUntil(expires - lifetime / 3)
             if !upcoming.prefix(renewalCount).contains(ref) {
-                await sleepUntil(expires)
+                await deferred.wait(for: ref, until: expires, sleepUntil: sleepUntil)
             }
             guard !Task.isCancelled else { return }
             guard upcoming.prefix(renewalCount).contains(ref), await authorize(ref) == ref.photoID else {
