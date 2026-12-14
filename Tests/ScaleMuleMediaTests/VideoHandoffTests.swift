@@ -15,6 +15,44 @@ private final class RequestCounts: @unchecked Sendable {
 
 final class VideoHandoffTests: XCTestCase {
     @MainActor
+    func testVisiblePrerollCanSwitchFromAmbientToPlaybackAndBack() async throws {
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        let session = AVAudioSession.sharedInstance()
+        let preloader = VideoPreloader()
+        let id = UUID().uuidString
+        preloader.buffer(id, url: clip)
+        defer { preloader.clear() }
+        let acquired = await preloader.acquire(id)
+        let loop = try XCTUnwrap(acquired)
+        defer { loop.stop() }
+        let player = loop.player
+        XCTAssertTrue(player.isMuted)
+        try VideoPlaybackModel.activateAudio(muted: true)
+        XCTAssertEqual(session.category, .ambient)
+        XCTAssertEqual(session.mode, .default)
+        let item = try XCTUnwrap(player.currentItem)
+        let audio = try await item.asset.loadTracks(withMediaType: .audio)
+        XCTAssertFalse(audio.isEmpty)
+        try VideoPlaybackModel.activateAudio(muted: false)
+        XCTAssertEqual(session.category, .playback)
+        XCTAssertEqual(session.mode, .moviePlayback)
+        player.isMuted = false
+        player.play()
+        let deadline = Date().addingTimeInterval(5)
+        while player.currentTime().seconds < 0.1, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(player.timeControlStatus, .playing)
+        XCTAssertFalse(player.isMuted)
+        XCTAssertGreaterThan(player.volume, 0)
+        XCTAssertTrue(player.currentItem?.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .audio } == true)
+        player.isMuted = true
+        try VideoPlaybackModel.activateAudio(muted: true)
+        XCTAssertEqual(session.category, .ambient)
+        XCTAssertEqual(session.mode, .default)
+    }
+
+    @MainActor
     func testPrerolledPlayerProvidesAFrameWhileStillPaused() async throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("Player-level frame output requires iOS 18") }
         let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
