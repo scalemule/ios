@@ -3,8 +3,8 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Shows the camera session. The view's own layer is the preview layer, so it
-/// sizes with the view and shows the picture as soon as the session runs; a
+/// Shows the camera session. The controller's preview layer follows the view
+/// bounds and shows the picture as soon as the session runs; a
 /// rotation coordinator keeps it (and the photo) level when the phone turns.
 /// Tap focuses there, double-tap switches cameras, pinch zooms.
 @available(iOS 17.0, *)
@@ -23,15 +23,7 @@ public struct CapturePreview: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
-        view.previewLayer.session = cameraManager.session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        view.onScreenCaptureChange = { [weak controller = cameraManager] captured in
-            Task { @MainActor in
-                guard let controller, controller.isPreviewScreenCaptured != captured else { return }
-                controller.isPreviewScreenCaptured = captured
-            }
-        }
-        cameraManager.captureRotationAngle = { [weak view] in view?.captureRotationAngle }
+        view.mount(cameraManager)
 
         let coordinator = context.coordinator
         let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.doubleTapped))
@@ -44,6 +36,10 @@ public struct CapturePreview: UIViewRepresentable {
     }
 
     public func updateUIView(_ view: PreviewUIView, context: Context) {
+        if view.previewLayer !== cameraManager.previewLayer {
+            view.unmount(context.coordinator.cameraManager)
+            view.mount(cameraManager)
+        }
         view.follow(cameraManager.currentDevice)
         let coordinator = context.coordinator
         coordinator.view = view
@@ -53,10 +49,9 @@ public struct CapturePreview: UIViewRepresentable {
     }
 
     public static func dismantleUIView(_ view: PreviewUIView, coordinator: Coordinator) {
-        view.onScreenCaptureChange?(false)
-        view.onScreenCaptureChange = nil
-        view.previewLayer.session = nil
-        coordinator.cameraManager?.captureRotationAngle = { nil }
+        view.unmount(coordinator.cameraManager)
+        coordinator.view = nil
+        coordinator.cameraManager = nil
     }
 
     @MainActor
@@ -85,8 +80,7 @@ public struct CapturePreview: UIViewRepresentable {
     }
 
     public final class PreviewUIView: UIView {
-        override public class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        public var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        public private(set) lazy var previewLayer = AVCaptureVideoPreviewLayer()
 
         private var coordinator: AVCaptureDevice.RotationCoordinator?
         private var observation: NSKeyValueObservation?
@@ -102,6 +96,52 @@ public struct CapturePreview: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+        func mount(_ controller: CaptureController) {
+            previewLayer = controller.previewLayer
+            previewLayer.videoGravity = .resizeAspectFill
+            layer.addSublayer(previewLayer)
+            setNeedsLayout()
+            controller.captureRotationAngle = { [weak self] in self?.captureRotationAngle }
+            onScreenCaptureChange = { [weak self, weak controller] captured in
+                Task { @MainActor in
+                    guard let self, let controller, self.ownsPreview,
+                          self.previewLayer === controller.previewLayer,
+                          controller.isPreviewScreenCaptured != captured else { return }
+                    controller.isPreviewScreenCaptured = captured
+                }
+            }
+            reportScreenCaptureState()
+        }
+
+        // SwiftUI can mount the replacement before dismantling the old view.
+        // Late layout, rotation and teardown must leave the new owner alone.
+        private var ownsPreview: Bool { previewLayer.superlayer === layer }
+
+        func unmount(_ controller: CaptureController?) {
+            onScreenCaptureChange = nil
+            observation?.invalidate()
+            observation = nil
+            coordinator = nil
+            guard ownsPreview else { return }
+            previewLayer.removeFromSuperlayer()
+            guard let controller, controller.previewLayer === previewLayer else { return }
+            controller.captureRotationAngle = { nil }
+            Task { @MainActor [weak controller] in
+                guard let controller, controller.previewLayer.superlayer == nil,
+                      controller.isPreviewScreenCaptured else { return }
+                controller.isPreviewScreenCaptured = false
+            }
+        }
+
+        override public func layoutSubviews() {
+            super.layoutSubviews()
+            guard ownsPreview else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.frame = bounds
+            CATransaction.commit()
+        }
+
         override public func didMoveToWindow() {
             super.didMoveToWindow()
             reportScreenCaptureState()
@@ -114,7 +154,7 @@ public struct CapturePreview: UIViewRepresentable {
         var captureRotationAngle: CGFloat? { coordinator?.videoRotationAngleForHorizonLevelCapture }
 
         func follow(_ device: AVCaptureDevice?) {
-            guard let device else { return }
+            guard ownsPreview, let device else { return }
             if let coordinator, coordinator.device == device {
                 // The preview connection can appear after the coordinator: re-apply.
                 apply(coordinator.videoRotationAngleForHorizonLevelPreview)
@@ -125,12 +165,15 @@ public struct CapturePreview: UIViewRepresentable {
             apply(coordinator.videoRotationAngleForHorizonLevelPreview)
             observation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] coordinator, _ in
                 let angle = coordinator.videoRotationAngleForHorizonLevelPreview
-                DispatchQueue.main.async { self?.apply(angle) }
+                DispatchQueue.main.async { [weak self, weak coordinator] in
+                    guard let self, let coordinator, self.coordinator === coordinator else { return }
+                    self.apply(angle)
+                }
             }
         }
 
         private func apply(_ angle: CGFloat) {
-            guard let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+            guard ownsPreview, let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
             connection.videoRotationAngle = angle
         }
     }
