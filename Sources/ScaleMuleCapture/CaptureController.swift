@@ -110,7 +110,10 @@ public final class CaptureController: NSObject, ObservableObject {
     public var hasTake: Bool { !clips.isEmpty || isRecording }
 
     /// Shown by `CapturePreview`.
-    nonisolated public let session = AVCaptureSession()
+    nonisolated public let session: AVCaptureSession
+    // A layer belongs to its session for life. Changing .session during view
+    // teardown can synchronously rebuild a live graph on the main thread.
+    let previewLayer: AVCaptureVideoPreviewLayer
 
     // Used only on sessionQueue.
     nonisolated(unsafe) private let photoOutput = AVCapturePhotoOutput()
@@ -135,6 +138,9 @@ public final class CaptureController: NSObject, ObservableObject {
     /// Photo-only callers keep the photo preset and never attach a microphone.
     public init(maxVideoSeconds: Double = 60, minClipSeconds: Double = 0.3, preparesVideo: Bool = false,
                 initialCameraPosition: AVCaptureDevice.Position = .back) {
+        let session = AVCaptureSession()
+        self.session = session
+        self.previewLayer = AVCaptureVideoPreviewLayer(session: session)
         self.preparesVideo = preparesVideo
         self.maxVideoSeconds = maxVideoSeconds
         self.minClipSeconds = minClipSeconds
@@ -184,8 +190,9 @@ public final class CaptureController: NSObject, ObservableObject {
     }
 
     public func stopSession() {
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
+        // The disappearing view may own the final controller reference. Keep
+        // its graph alive through the stop on the serial capture queue.
+        sessionQueue.async {
             self.lifecycle.requestStop()
             self.pauseSession()
             Task { @MainActor in self.interruption = nil }

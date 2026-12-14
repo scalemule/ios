@@ -63,10 +63,66 @@ final class CaptureLifecycleTests: XCTestCase {
 
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
+import AVFoundation
 
 @available(iOS 17.0, *)
 @MainActor
 final class CaptureScreenSharingTests: XCTestCase {
+    func testTeardownRetainsPreviewConnectionAcrossRepeatedMounts() async {
+        let camera = CaptureController()
+        let original = camera.previewLayer
+        for _ in 0..<40 {
+            let view = CapturePreview.PreviewUIView(frame: CGRect(x: 0, y: 0, width: 240, height: 320))
+            view.mount(camera)
+            view.layoutIfNeeded()
+            XCTAssertTrue(view.previewLayer === original)
+            XCTAssertTrue(original.session === camera.session)
+            XCTAssertEqual(original.frame, view.bounds)
+            let coordinator = CapturePreview(controller: camera).makeCoordinator()
+            coordinator.cameraManager = camera
+            CapturePreview.dismantleUIView(view, coordinator: coordinator)
+            XCTAssertNil(original.superlayer)
+            XCTAssertTrue(original.session === camera.session, "Teardown must not rebuild the capture graph")
+            XCTAssertNil(coordinator.cameraManager)
+        }
+        XCTAssertFalse(camera.session.isRunning)
+    }
+
+    func testLateDismantleAndLayoutLeaveReplacementPreviewIntact() async {
+        let camera = CaptureController()
+        let old = CapturePreview.PreviewUIView(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
+        let current = CapturePreview.PreviewUIView(frame: CGRect(x: 0, y: 0, width: 360, height: 480))
+        old.mount(camera)
+        current.mount(camera)
+        current.layoutIfNeeded()
+        old.layoutIfNeeded()
+        old.unmount(camera)
+        XCTAssertTrue(camera.previewLayer.superlayer === current.layer)
+        XCTAssertEqual(camera.previewLayer.frame, current.bounds)
+        XCTAssertTrue(camera.previewLayer.session === camera.session)
+        current.unmount(camera)
+        XCTAssertNil(camera.previewLayer.superlayer)
+    }
+
+    func testControllerReplacementCannotReuseTheOldSessionOrScreenState() async {
+        let old = CaptureController()
+        let current = CaptureController()
+        let view = CapturePreview.PreviewUIView(frame: CGRect(x: 0, y: 0, width: 240, height: 320))
+        view.mount(old)
+        let staleReport = view.onScreenCaptureChange
+        view.unmount(old)
+        view.mount(current)
+        staleReport?(true)
+        await Task.yield()
+        XCTAssertNil(old.previewLayer.superlayer)
+        XCTAssertTrue(old.previewLayer.session === old.session)
+        XCTAssertTrue(view.previewLayer === current.previewLayer)
+        XCTAssertTrue(view.previewLayer.session === current.session)
+        XCTAssertFalse(old.isPreviewScreenCaptured)
+        XCTAssertFalse(current.isPreviewScreenCaptured)
+        view.unmount(current)
+    }
+
     func testPreviewReportsCaptureChangesAndClearsWhenDetached() async {
         let view = CapturePreview.PreviewUIView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         var states: [Bool] = []
