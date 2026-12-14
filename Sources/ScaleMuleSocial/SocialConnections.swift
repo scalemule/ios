@@ -15,6 +15,7 @@ public enum FeedScope: String, Sendable {
 /// How the signed-in person and another person are connected.
 public struct FollowStatus: Sendable, Decodable, Equatable {
     /// The signed-in person follows them.
+    public let isFounder: Bool
     public let isFollowing: Bool
     /// They follow the signed-in person.
     public let isFollowedBy: Bool
@@ -23,7 +24,8 @@ public struct FollowStatus: Sendable, Decodable, Equatable {
     /// How many people they follow; nil when the server did not say.
     public let followingCount: Int?
 
-    public init(isFollowing: Bool, isFollowedBy: Bool, followersCount: Int? = nil, followingCount: Int? = nil) {
+    public init(isFollowing: Bool, isFollowedBy: Bool, followersCount: Int? = nil, followingCount: Int? = nil, isFounder: Bool = false) {
+        self.isFounder = isFounder
         self.isFollowing = isFollowing
         self.isFollowedBy = isFollowedBy
         self.followersCount = followersCount
@@ -31,6 +33,7 @@ public struct FollowStatus: Sendable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case isFounder = "is_founder"
         case isFollowing = "is_following"
         case isFollowedBy = "is_followed_by"
         case followersCount = "followers_count"
@@ -39,6 +42,7 @@ public struct FollowStatus: Sendable, Decodable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        isFounder = try c.decodeIfPresent(Bool.self, forKey: .isFounder) ?? false
         isFollowing = try c.decodeIfPresent(Bool.self, forKey: .isFollowing) ?? false
         isFollowedBy = try c.decodeIfPresent(Bool.self, forKey: .isFollowedBy) ?? false
         followersCount = try? c.decodeIfPresent(Int.self, forKey: .followersCount)
@@ -225,22 +229,22 @@ extension SocialService {
     }
 
     /// One page of the people who follow `userId`, newest first.
-    public func followers(userId: String, page: Int = 1, perPage: Int = 50) async -> ApiResponse<[FollowEntry]> {
+    public func followers(userId: String, page: Int = 1, perPage: Int = 50, after: FollowEntry? = nil) async -> ApiResponse<[FollowEntry]> {
         let result: ApiResponse<FollowersEnvelope> = await client.request(RequestOptions(
             method: .get,
             path: "/v1/social/users/\(Self.segment(userId))/followers",
-            query: Self.paging(page, perPage),
+            query: Self.connectionQuery(page, perPage, after),
             credential: .accessToken
         ))
         return result.map { $0.followers }
     }
 
     /// One page of the people `userId` follows, newest first.
-    public func following(userId: String, page: Int = 1, perPage: Int = 50) async -> ApiResponse<[FollowEntry]> {
+    public func following(userId: String, page: Int = 1, perPage: Int = 50, after: FollowEntry? = nil) async -> ApiResponse<[FollowEntry]> {
         let result: ApiResponse<FollowingEnvelope> = await client.request(RequestOptions(
             method: .get,
             path: "/v1/social/users/\(Self.segment(userId))/following",
-            query: Self.paging(page, perPage),
+            query: Self.connectionQuery(page, perPage, after),
             credential: .accessToken
         ))
         return result.map { $0.following }
@@ -321,6 +325,14 @@ extension SocialService {
             path: "/v1/social/activity/read-all",
             credential: .accessToken
         ))
+    }
+
+    // Keep page for older servers. A new server seeks past the last raw
+    // entry even if that relationship was removed between requests.
+    private static func connectionQuery(_ page: Int, _ perPage: Int, _ after: FollowEntry?) -> [String: String] {
+        var query = paging(page, perPage)
+        if let after, let at = after.followedAt { query["cursor"] = at + "|" + after.userId }
+        return query
     }
 
     private static func paging(_ page: Int, _ perPage: Int) -> [String: String] {

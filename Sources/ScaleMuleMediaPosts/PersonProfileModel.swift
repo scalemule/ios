@@ -12,6 +12,7 @@ public final class PersonProfileModel: ObservableObject {
     @Published public private(set) var profile: PublicProfile?
     @Published public private(set) var followersCount: Int?
     @Published public private(set) var followingCount: Int?
+    @Published public private(set) var isFounder = false
     /// They follow the signed-in person.
     @Published public private(set) var followsMe = false
     @Published public private(set) var posts: [MediaPost] = []
@@ -51,6 +52,7 @@ public final class PersonProfileModel: ObservableObject {
         if case .success(let status) = await status {
             followersCount = status.followersCount
             followingCount = status.followingCount
+            isFounder = status.isFounder
             followsMe = status.isFollowedBy
             if !isMe { follows.note(userId, following: status.isFollowing) }
         }
@@ -134,15 +136,18 @@ public final class PeopleListModel: ObservableObject {
         await fetch(replacing: false)
     }
 
+    private var lastConnection: FollowEntry?
+
     private func fetch(replacing: Bool) async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         let result = kind == .followers
-            ? await social.followers(userId: userId, page: nextPage, perPage: pageSize)
-            : await social.following(userId: userId, page: nextPage, perPage: pageSize)
+            ? await social.followers(userId: userId, page: nextPage, perPage: pageSize, after: replacing ? nil : lastConnection)
+            : await social.following(userId: userId, page: nextPage, perPage: pageSize, after: replacing ? nil : lastConnection)
         switch result {
         case .success(let page):
+            lastConnection = page.last
             let known = replacing ? [] : Set(entries.map(\.id))
             entries = (replacing ? [] : entries) + page.filter { !known.contains($0.id) }
             nextPage += 1
