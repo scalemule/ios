@@ -42,7 +42,9 @@ SocialFeedScreen(session: session, viewerID: viewerID, isVisible: showingFeed) {
 }
 ```
 
-Publish through `MediaPostPublisher` after uploading with ScaleMule Photos or Videos. It writes the media ID, kind and dimensions used by the reader. The standard screen requests the next page before the viewer reaches the end, selects the display size, decodes neighboring photos, and prepares video posters and players. Swiping quickly expands the photo window and reversing direction changes its priority. Low Power Mode or serious thermal pressure reduces the window. A failed next page offers a retry and preserves the viewer’s place.
+Publish through `MediaPostPublisher` after uploading with ScaleMule Photos or Videos. It writes the media ID, kind and dimensions used by the reader. The standard screen requests the next page before the viewer reaches the end, selects the display size, decodes neighboring photos, and prepares video posters and players. Swiping quickly expands the preparation window and reversing direction changes its priority. A failed next page offers a retry and preserves the viewer’s place.
+
+The standard and custom pagers count positions before splitting the list by media type. They prepare four nearby positions, or six during fast scrolling, with up to two speculative players. The custom pager renews only the two nearest positions. Low Power Mode or fair thermal pressure reduces preparation to three positions, one speculative player and one renewal. Serious pressure stops speculative players and renewals and allows only the two nearest photos. Critical pressure suspends all lookahead. The active handoff keeps its own deadline.
 
 ## Use a custom catalog
 

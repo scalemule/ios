@@ -5,7 +5,7 @@ import XCTest
 import AVFoundation
 import ScaleMuleTestHelpers
 import ScaleMulePhotos
-import ScaleMuleMediaPosts
+@testable import ScaleMuleMediaPosts
 @testable import ScaleMuleFeed
 @testable import ScaleMuleVideos
 
@@ -350,6 +350,46 @@ final class FeedPagerTests: XCTestCase {
         await fulfillment(of: [played], timeout: 12)
         player.player.removeTimeObserver(observer)
         player.stop()
+    }
+
+    @MainActor
+    func testPressureNotificationsPruneBufferedVideosWithoutAnotherSwipe() async throws {
+        let (app, _) = createTestClient()
+        let clip = try XCTUnwrap(Bundle.module.url(forResource: "portrait-1", withExtension: "mov", subdirectory: "Fixtures"))
+        let id = UUID().uuidString
+        VideoFileCache.keep(clip, for: id)
+        let players = VideoPreloader()
+        let feed = AuthorizedMediaFeed(preloader: players)
+        let source = FeedPreparationSource(videos: VideosService(app: app), authorize: { _ in FeedMediaGrant(videoId: id) },
+                                           loadPublicPhoto: { _ in XCTFail("unexpected photo"); return nil })
+        var thermal: ProcessInfo.ThermalState = .nominal
+        var lowPower = false
+        var lastBudget: FeedPreparationBudget?
+        let pager = MediaFeedPager(items: (0..<2).map(Post.init), activeID: .constant(0),
+                                   activate: { _ in }, prepare: { posts in
+            let budget = FeedPreparationBudget(rapid: false, lowPower: lowPower, thermal: thermal)
+            lastBudget = budget
+            feed.preparePage(posts.map { .video(postID: String($0.id)) }, using: source, budget: budget)
+        }, cancel: feed.cancel) { post, selected in
+            PostView(post: post, isActive: selected)
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: pager.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; feed.cancel(); VideoFileCache.remove(id) }
+        let deadline = ContinuousClock.now + .seconds(25)
+        while players.bufferedIds.isEmpty, .now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(players.bufferedIds, [id])
+        lowPower = true
+        NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: ProcessInfo.processInfo)
+        XCTAssertEqual(lastBudget?.videos, 1)
+        thermal = .serious
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: ProcessInfo.processInfo)
+        XCTAssertEqual(lastBudget?.videos, 0)
+        XCTAssertNil(feed.posterID(for: "1"))
+        XCTAssertTrue(players.bufferedIds.isEmpty)
+        XCTAssertTrue(players.preparingIds.isEmpty)
+        XCTAssertNil(players.take(id), "the speculative player should have been released")
     }
 
     @MainActor
