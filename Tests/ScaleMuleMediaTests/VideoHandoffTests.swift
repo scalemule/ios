@@ -30,7 +30,12 @@ final class VideoHandoffTests: XCTestCase {
         try VideoPlaybackModel.activateAudio(muted: true)
         XCTAssertEqual(session.category, .ambient)
         XCTAssertEqual(session.mode, .default)
+        let ready = Date().addingTimeInterval(5)
+        while player.currentItem?.status != .readyToPlay, Date() < ready {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         let item = try XCTUnwrap(player.currentItem)
+        XCTAssertEqual(item.status, .readyToPlay)
         let audio = try await item.asset.loadTracks(withMediaType: .audio)
         XCTAssertFalse(audio.isEmpty)
         try VideoPlaybackModel.activateAudio(muted: false)
