@@ -58,7 +58,9 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
     // scheduling a task during a 200 ms window on a shared CI machine.
     @MainActor private final class Clock {
         var now = ContinuousClock.now
+        var sleepCounts = [ContinuousClock.Instant: Int]()
         func sleep(until deadline: ContinuousClock.Instant) async {
+            sleepCounts[deadline, default: 0] += 1
             while now < deadline && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
         }
         func window(renewing count: Int = 1) -> AuthorizedFeedPhotos {
@@ -91,6 +93,59 @@ final class AuthorizedFeedPhotosTests: XCTestCase {
         XCTAssertNil(window.image(for: farther))
         XCTAssertEqual(checks[farther], 1)
         XCTAssertEqual(loads, 3)
+    }
+
+    func testLatePromotionRenewsOnlyTheNewNeighborWithoutFetchingBytesTwice() async throws {
+        let clock = Clock()
+        let window = clock.window()
+        defer { window.cancel() }
+        let image = UIImage()
+        let next = FeedPhotoReference(postID: "next", photoID: "first")
+        let refs = [next, post]
+        var checks = [FeedPhotoReference: Int]()
+        var loads = 0
+        let authorize: AuthorizedFeedPhotos.Authorize = { ref in
+            checks[ref, default: 0] += 1
+            return ref.photoID
+        }
+        let load: AuthorizedFeedPhotos.Load = { _ in loads += 1; return image }
+        window.prepare(refs, authorize: authorize, load: load)
+        let expires = clock.now.advanced(by: .seconds(15))
+        try await waitFor { clock.sleepCounts[expires] == 2 && refs.allSatisfy { window.image(for: $0) === image } }
+        clock.now = clock.now.advanced(by: .seconds(11))
+        // Both initial expiry tasks plus the farther photo's deferred wait.
+        try await waitFor { clock.sleepCounts[expires] == 3 && checks[next] == 2 }
+        XCTAssertEqual(checks[post], 1)
+        window.activate(next)
+        window.prepare([post], authorize: authorize, load: load)
+        window.prepare([post], authorize: authorize, load: load)
+        try await waitFor { checks[self.post] == 2 }
+        clock.now = expires
+        XCTAssertTrue(window.image(for: post) === image)
+        XCTAssertEqual(loads, 2)
+    }
+
+    func testDeniedPromotionClearsTheFrameBeforeItsOldDeadline() async throws {
+        let clock = Clock()
+        let window = clock.window()
+        defer { window.cancel() }
+        let neighbor = FeedPhotoReference(postID: "near", photoID: "one")
+        let expires = clock.now.advanced(by: .seconds(15))
+        var attempts = 0
+        let authorize: AuthorizedFeedPhotos.Authorize = { ref in
+            if ref == self.post {
+                attempts += 1
+                if attempts > 1 { return nil }
+            }
+            return ref.photoID
+        }
+        window.prepare([neighbor, post], authorize: authorize, load: { _ in UIImage() })
+        try await waitFor { clock.sleepCounts[expires] == 2 && window.image(for: self.post) != nil }
+        clock.now = clock.now.advanced(by: .seconds(12))
+        try await waitFor { clock.sleepCounts[expires] == 3 }
+        window.prepare([post], authorize: authorize, load: { _ in XCTFail("Unexpected second load"); return nil })
+        try await waitFor { attempts == 2 && window.image(for: self.post) == nil }
+        XCTAssertLessThan(clock.now, expires)
     }
 
     func testStalledRenewalExpiresAndDenialDoesNotRestoreTheFrame() async throws {
