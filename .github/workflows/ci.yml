@@ -30,6 +30,7 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcodebuild -scheme ScaleMule-Package -destination "platform=iOS Simulator,id=$device" \
             -parallel-testing-enabled NO \
+            -only-testing:ScaleMuleCaptureTests \
             -only-testing:ScaleMuleCommunityMapsTests/MapMediaDeliveryTests \
             -only-testing:ScaleMuleMediaTests/FeedImageDeliveryTests \
             -only-testing:ScaleMuleSocialScreensTests \
