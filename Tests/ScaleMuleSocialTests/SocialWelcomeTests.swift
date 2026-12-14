@@ -10,7 +10,8 @@ final class SocialWelcomeTests: XCTestCase {
         let hidden = try decoder.decode(SocialWelcomeResponse.self, from: Data(#"{"offer":null,"accepted":false}"#.utf8))
         XCTAssertNil(hidden.offer)
         XCTAssertEqual(hidden.accepted, false)
-        for mode in [SocialWelcome.Mode.circle, .follow] {
+        XCTAssertEqual(SocialWelcome.Mode.defaultFollow.rawValue, "default_follow")
+        for mode in [SocialWelcome.Mode.circle, .follow, .defaultFollow] {
             let data = Data("""
             {"offer":{"revision":"revision","founder_id":"person","display_name":"Пламен","greeting":"Hi 🌎","mode":"\(mode.rawValue)"}}
             """.utf8)
