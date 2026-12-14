@@ -531,12 +531,28 @@ public final class VideoPlaybackModel: ObservableObject {
         startTask = Task { await start(preloader: preloader ?? .shared) }
     }
 
-    /// The audio session for playing with sound or muted.
-    static func useAudio(muted: Bool, category: AVAudioSession.Category?) {
+    /// Call when a visible custom player starts or changes its sound setting.
+    /// A muted preroll must never claim the foreground playback session.
+    /// Leave the system volume and the user’s selected output route alone.
+    public static func activateAudio(muted: Bool, category: AVAudioSession.Category? = nil) throws {
         let session = AVAudioSession.sharedInstance()
         let chosen = category ?? audioCategory(muted: muted)
-        try? session.setCategory(chosen, mode: .moviePlayback, options: chosen == .ambient ? [.mixWithOthers] : [])
-        try? session.setActive(true)
+        // Ambient mixes with other apps by default. Movie mode only applies
+        // to playback. In particular, a camera session can leave playAndRecord.
+        let mode: AVAudioSession.Mode = chosen == .playback ? .moviePlayback : .default
+        if session.category != chosen || session.mode != mode {
+            try session.setCategory(chosen, mode: mode)
+        }
+        try session.setActive(true)
+    }
+
+    static func useAudio(muted: Bool, category: AVAudioSession.Category?) {
+        do {
+            try activateAudio(muted: muted, category: category)
+        } catch {
+            Logger(subsystem: "com.scalemule.sdk", category: "VideoPlayback")
+                .error("Could not activate the audio session, code \((error as NSError).code)")
+        }
     }
 
     static func audioCategory(muted: Bool) -> AVAudioSession.Category {
