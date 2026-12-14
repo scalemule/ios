@@ -56,6 +56,7 @@ public final class AuthorizedMediaFeed: ObservableObject {
     private struct VideoGrant { let id: String; let expires: ContinuousClock.Instant }
     @Published private var grants = [String: VideoGrant]()
     private var checks = [String: Task<Void, Never>]()
+    private let deferred = DeferredFeedRenewal<String>()
     private var upcoming = [String]()
     private var lookahead = FeedPhotoLookahead<FeedMediaReference>()
     private var current: String?
@@ -81,6 +82,7 @@ public final class AuthorizedMediaFeed: ObservableObject {
         var seen = Set<String>()
         let videoPosts = references.compactMap(\.videoPost)
         upcoming = Array(videoPosts.filter { seen.insert($0).inserted }.prefix(max(0, players.capacity)))
+        deferred.promote(upcoming.prefix(2))
         var retained = Set(upcoming)
         if let current { retained.insert(current) }
         for code in checks.keys.filter({ !retained.contains($0) }) {
@@ -105,7 +107,7 @@ public final class AuthorizedMediaFeed: ObservableObject {
                     }
                     try? await Task.sleep(until: expires - .seconds(5), clock: .continuous)
                     if self?.upcoming.prefix(2).contains(code) != true {
-                        try? await Task.sleep(until: expires, clock: .continuous)
+                        await self?.deferred.wait(for: code, until: expires)
                     }
                     if Task.isCancelled { expiry.cancel(); return }
                     if self?.upcoming.prefix(2).contains(code) != true { expiry.cancel(); break }

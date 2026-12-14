@@ -24,4 +24,32 @@ struct FeedPhotoLookahead<Selection: Equatable> {
         return limit(constrained: device.isLowPowerModeEnabled || device.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
     }
 }
+
+/// A distant item waits for expiry instead of polling indefinitely. If it moves
+/// next to the viewer during that wait, wake its existing authorization loop.
+/// The independent expiry task still enforces the original grant deadline.
+@MainActor
+final class DeferredFeedRenewal<Key: Hashable> {
+    private var waiting = [Key: Task<Void, Never>]()
+
+    func wait(for key: Key, until deadline: ContinuousClock.Instant,
+              sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async -> Void = {
+                  try? await Task.sleep(until: $0, clock: .continuous)
+              }) async {
+        guard !Task.isCancelled else { return }
+        let timer = Task { await sleepUntil(deadline) }
+        waiting[key] = timer
+        await withTaskCancellationHandler {
+            await timer.value
+        } onCancel: {
+            timer.cancel()
+        }
+        // An obsolete task must not clear a new wait for the same post.
+        if waiting[key] == timer { waiting[key] = nil }
+    }
+
+    func promote(_ neighbors: ArraySlice<Key>) {
+        for key in neighbors { waiting.removeValue(forKey: key)?.cancel() }
+    }
+}
 #endif
