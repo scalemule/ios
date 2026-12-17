@@ -180,8 +180,9 @@ public actor HTTPClient {
                     let decoded = try Self.decoder.decode(T.self, from: data)
                     return .success(decoded)
                 } catch {
-                    logger.error("Decode error: \(error)")
-                    return .failure(ApiError(code: .internalError, message: "Failed to decode response: \(error.localizedDescription)"))
+                    // DecodingError can contain a record value or a private identifier.
+                    logger.error("Unable to decode the response")
+                    return .failure(ApiError(code: .internalError, message: "Failed to decode response"))
                 }
             }
 
