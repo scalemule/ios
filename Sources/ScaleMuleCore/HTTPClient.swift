@@ -85,10 +85,18 @@ public actor HTTPClient {
         as type: T.Type
     ) async -> ApiResponse<T> {
         var lastError: ApiError?
-        var idempotencyKey: String?
+        // A lost first response must replay the original command, including after refresh.
+        let suppliedKeys = options.headers.filter { $0.key.lowercased() == "x-idempotency-key" }
+        guard suppliedKeys.count <= 1 else {
+            return .failure(ApiError(code: .internalError, message: "Duplicate command key"))
+        }
+        let idempotencyKey = suppliedKeys.first?.value ?? (options.method == .post ? UUID().uuidString : nil)
 
         let maxRetries = options.retryable ? config.maxRetries : 0
-        for attempt in 0...max(config.maxRetries, 0) {
+        var didRefresh = false
+        var attempt = 0
+        while attempt <= max(maxRetries, 0) {
+            defer { attempt += 1 }
             // Rate limit check
             if Date() < rateLimitedUntil {
                 let waitTime = rateLimitedUntil.timeIntervalSinceNow
@@ -101,17 +109,12 @@ public actor HTTPClient {
             let urlRequest: URLRequest
             let sentSessionToken: String?
             do {
-                if attempt > 0 && options.method == .post {
-                    if idempotencyKey == nil {
-                        idempotencyKey = UUID().uuidString
-                    }
-                }
                 (urlRequest, sentSessionToken) = try await buildRequest(options, idempotencyKey: idempotencyKey)
             } catch {
                 return .failure(ApiError(code: .internalError, message: "Failed to build request: \(error.localizedDescription)"))
             }
 
-            logger.debug("\(options.method.rawValue) \(options.path) (attempt \(attempt + 1))")
+            logger.debug("\(options.method.rawValue) (attempt \(attempt + 1))")
 
             // Execute
             let data: Data
@@ -183,9 +186,11 @@ public actor HTTPClient {
             }
 
             // 401 Unauthorized — attempt token refresh if possible
-            if statusCode == 401 && attempt == 0 {
+            if statusCode == 401 && attempt == 0 && !didRefresh {
                 let refreshed = await attemptTokenRefresh(options: options)
                 if refreshed {
+                    didRefresh = true
+                    attempt -= 1
                     continue
                 }
                 // The SDK's own session is dead: clear it and tell the app. A
