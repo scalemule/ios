@@ -13,6 +13,37 @@ import Foundation
 /// Analytics requests name the app in their User-Agent (`App/1.0 (9) iOS/26.2`):
 /// the service counts the SDK's own User-Agent as automated traffic.
 public actor AnalyticsEvents {
+    /// Feed and app instrumentation must use a single writer for the same queue.
+    private final class Registry: @unchecked Sendable {
+        final class Entry {
+            weak var instance: AnalyticsEvents?
+            init(_ instance: AnalyticsEvents) { self.instance = instance }
+        }
+        let lock = NSLock()
+        var writers: [String: Entry] = [:]
+    }
+    private static let registry = Registry()
+
+    public nonisolated static func shared(client: HTTPClient) -> AnalyticsEvents {
+        let key = pendingEventsKey(for: client)
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        if let existing = registry.writers[key]?.instance { return existing }
+        registry.writers = registry.writers.filter { $0.value.instance != nil }
+        let instance = AnalyticsEvents(client: client)
+        registry.writers[key] = Registry.Entry(instance)
+        return instance
+    }
+
+    private struct Receipt: Decodable, Sendable {
+        let tracked: Int
+        let retryIndices: [Int]?
+        enum CodingKeys: String, CodingKey {
+            case tracked
+            case retryIndices = "retry_indices"
+        }
+    }
+
     private struct Pending: Codable {
         let id: UUID
         let name: String
@@ -20,6 +51,8 @@ public actor AnalyticsEvents {
         let timestamp: String
         let userId: String?
         let identity: Identity
+        var duration: Int?
+        var installationScoped: Bool?
     }
 
     /// Who is sending, the same for every event of this app on this device.
@@ -38,6 +71,19 @@ public actor AnalyticsEvents {
     private let client: HTTPClient
     private let defaults: UserDefaults
     private let queueKey: String
+    private let identityPrefix: String
+    private static let ownership = NSLock()
+
+    /// Keep pre-upgrade anonymous and session IDs in the primary app only.
+    private nonisolated static func prefix(_ store: UserDefaults, scope: String) -> String {
+        ownership.lock()
+        defer { ownership.unlock() }
+        let ownerKey = "scalemule.analytics.primary"
+        if store.string(forKey: ownerKey) == nil { store.set(scope, forKey: ownerKey) }
+        return store.string(forKey: ownerKey) == scope ? "" : scope + "."
+    }
+    private var retryAfter: Date?
+    private var batchLimit: Int
     private var buffer: [Pending] = []
     private var flushTask: Task<Void, Never>?
     private var sending = false
@@ -49,7 +95,9 @@ public actor AnalyticsEvents {
         self.client = client
         self.defaults = defaults
         self.queueKey = Self.pendingEventsKey(for: client)
-        self.maxBuffer = maxBuffer
+        self.identityPrefix = Self.prefix(defaults, scope: queueKey)
+        self.maxBuffer = min(100, max(1, maxBuffer))
+        self.batchLimit = min(100, max(1, maxBuffer))
         self.flushDelay = UInt64(flushAfterSeconds * 1_000_000_000)
         self.buffer = (defaults.data(forKey: queueKey)
                        .flatMap { try? JSONDecoder().decode([Pending].self, from: $0) }) ?? []
@@ -66,32 +114,66 @@ public actor AnalyticsEvents {
     /// Send what is waiting now (for example when the app goes to the background).
     public func flush() async {
         guard !sending, !buffer.isEmpty else { return }
+        if let retryAfter, retryAfter > Date() {
+            scheduleFlush(after: UInt64(max(0.01, min(300, retryAfter.timeIntervalSinceNow)) * 1e9))
+            return
+        }
+        flushTask?.cancel()
+        flushTask = nil
         sending = true
         defer { sending = false }
         let device = Self.device
         let userAgent = Self.userAgent()
         while !buffer.isEmpty {
-            let batch = Array(buffer.prefix(max(1, maxBuffer)))
+            let scoped = buffer.first?.installationScoped == true
+            let batch = Array(buffer.prefix(batchLimit).prefix { ($0.installationScoped == true) == scoped })
             let events: [[String: Any]] = batch.map { item in
-                Self.payload(name: item.name, properties: item.properties, timestamp: item.timestamp,
-                             identity: item.identity, device: device, userId: item.userId)
+                var payload = Self.payload(name: item.name, properties: item.properties, timestamp: item.timestamp,
+                                           identity: item.identity, device: device, userId: item.userId)
+                payload["client_event_id"] = item.id.uuidString.lowercased()
+                payload["session_duration_seconds"] = item.duration
+                if item.name == "campaign_opened" || item.name == "apple_ads_attributed" {
+                    for field in ["utm_source", "utm_medium", "utm_campaign"] {
+                        payload[field] = item.properties[field]?.value
+                    }
+                }
+                return payload
             }
-            let result = await client.requestVoid(RequestOptions(
+            let result = await client.request(RequestOptions(
                 method: .post,
                 path: "/v1/analytics/v2/events/batch",
                 body: ["events": events],
+                // Never attach a later login's token to a replayed installation event.
+                credential: scoped ? .none : .accessToken,
                 retryable: false,
                 headers: ["User-Agent": userAgent]
-            ))
-            guard result.isSuccess else {
+            ), as: Receipt.self)
+            var completed = Set<UUID>()
+            if let receipt = result.data {
+                if let retry = receipt.retryIndices,
+                   receipt.tracked >= 0, receipt.tracked + retry.count <= batch.count,
+                   retry.allSatisfy({ batch.indices.contains($0) }) {
+                    let keep = Set(retry)
+                    completed = Set(batch.indices.filter { !keep.contains($0) }.map { batch[$0].id })
+                } else if receipt.tracked == batch.count {
+                    completed = Set(batch.map(\.id))
+                }
+            } else if let status = result.error?.statusCode, [400, 413, 422].contains(status) {
+                // Isolate a malformed event without dropping valid neighbours.
+                if batch.count > 1 { batchLimit = max(1, batch.count / 2); continue }
+                completed = Set(batch.map(\.id))
+            }
+            buffer.removeAll { completed.contains($0.id) }
+            persist()
+            if completed.count < batch.count {
                 failedAttempts += 1
                 let seconds = min(300.0, 5.0 * pow(2.0, Double(min(failedAttempts - 1, 6))))
+                retryAfter = Date().addingTimeInterval(seconds)
                 scheduleFlush(after: UInt64(seconds * 1_000_000_000))
                 return
             }
-            let sentIds = Set(batch.map(\.id))
-            buffer.removeAll { sentIds.contains($0.id) }
-            persist()
+            retryAfter = nil
+            batchLimit = maxBuffer
             failedAttempts = 0
         }
     }
@@ -102,19 +184,19 @@ public actor AnalyticsEvents {
     /// The ids sent with events now; starts a new session after 30 minutes without events.
     public func identity(now: Date = Date()) -> Identity {
         let anonymous: String
-        if let saved = defaults.string(forKey: Self.anonymousIdKey), !saved.isEmpty {
+        if let saved = defaults.string(forKey: identityPrefix + Self.anonymousIdKey), !saved.isEmpty {
             anonymous = saved
         } else {
             anonymous = UUID().uuidString.lowercased()
-            defaults.set(anonymous, forKey: Self.anonymousIdKey)
+            defaults.set(anonymous, forKey: identityPrefix + Self.anonymousIdKey)
         }
-        let last = defaults.object(forKey: Self.lastEventKey) as? Date
-        var session = defaults.string(forKey: Self.sessionIdKey) ?? ""
+        let last = defaults.object(forKey: identityPrefix + Self.lastEventKey) as? Date
+        var session = defaults.string(forKey: identityPrefix + Self.sessionIdKey) ?? ""
         if session.isEmpty || last.map({ now.timeIntervalSince($0) > Self.sessionTimeout }) ?? true {
             session = UUID().uuidString.lowercased()
-            defaults.set(session, forKey: Self.sessionIdKey)
+            defaults.set(session, forKey: identityPrefix + Self.sessionIdKey)
         }
-        defaults.set(now, forKey: Self.lastEventKey)
+        defaults.set(now, forKey: identityPrefix + Self.lastEventKey)
         return Identity(anonymousId: anonymous, sessionId: session)
     }
 
@@ -176,11 +258,51 @@ public actor AnalyticsEvents {
     }
 
     private func record(name: String, properties: [String: AnyCodable], timestamp: String, userId: String?) {
-        let item = Pending(id: UUID(), name: name, properties: properties, timestamp: timestamp,
-                           userId: userId, identity: identity())
+        let who = identity()
+        let hasClock = defaults.string(forKey: queueKey + ".activeSession") == who.sessionId
+        let seconds = hasClock ? defaults.integer(forKey: queueKey + ".activeMilliseconds") / 1000 : nil
+        append(Pending(id: UUID(), name: name, properties: properties, timestamp: timestamp,
+                       userId: userId, identity: who, duration: seconds))
+    }
+
+    func recordUsage(_ name: String, fields: [String: String], userId: String?, at date: Date, elapsed: Int?) {
+        if name == "app_viewed" && fields["visit"] == nil {
+            let marker = queueKey + ".measured"
+            let first = !defaults.bool(forKey: marker)
+            defaults.set(true, forKey: marker)
+            var visit = fields
+            visit["visit"] = first ? "first_measured" : "returning"
+            recordUsage(name, fields: visit, userId: userId, at: date, elapsed: nil)
+            if first { recordUsage("app_first_viewed", fields: fields, userId: userId, at: date, elapsed: nil) }
+            return
+        }
+        let who = identity(now: date)
+        let sessionKey = queueKey + ".activeSession"
+        let totalKey = queueKey + ".activeMilliseconds"
+        let previous = defaults.string(forKey: sessionKey) == who.sessionId ? defaults.integer(forKey: totalKey) : 0
+        let total = previous + (elapsed ?? 0)
+        defaults.set(who.sessionId, forKey: sessionKey)
+        defaults.set(total, forKey: totalKey)
+        var props = fields.mapValues(AnyCodable.init)
+        props["app_version"] = props["app_version"] ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map(AnyCodable.init)
+        props["app_build"] = props["app_build"] ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).map(AnyCodable.init)
+        props["measurement_version"] = AnyCodable(1)
+        if let elapsed { props["active_ms"] = AnyCodable(elapsed) }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        append(Pending(id: UUID(), name: name, properties: props, timestamp: formatter.string(from: date),
+                       userId: userId, identity: who, duration: total / 1000, installationScoped: true))
+    }
+
+    private func append(_ item: Pending) {
         buffer.append(item)
-        if buffer.count > Self.maxQueuedEvents { buffer.removeFirst(buffer.count - Self.maxQueuedEvents) }
+        if buffer.count > Self.maxQueuedEvents {
+            // Prefer losing a pulse over a first open or conversion on long offline runs.
+            let disposable = buffer.firstIndex { $0.name == "app_engaged" || $0.name == "page_viewed" }
+            buffer.remove(at: disposable ?? 0)
+        }
         persist()
+        guard !sending, retryAfter == nil else { return }
         if buffer.count >= maxBuffer {
             Task { await self.flush() }
         } else {
