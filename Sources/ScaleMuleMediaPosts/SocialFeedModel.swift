@@ -161,7 +161,7 @@ public final class SocialFeedModel: ObservableObject {
     public func attach(social: SocialService, photos: PhotosService, videos: VideosService? = nil, currentUserId: String?) {
         self.social = social
         self.currentUserId = currentUserId
-        if analytics == nil { analytics = AnalyticsEvents(client: social.client) }
+        analytics = AnalyticsEvents.shared(client: social.client)
         #if os(iOS)
         nearby = NearbyFeed(social: social, access: location, pageSize: pageSize)
         #endif

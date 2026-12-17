@@ -457,7 +457,7 @@ final class SocialFeedModelTests: XCTestCase {
     }
 
     private func model(user: String? = "u1", pageSize: Int = 3) async -> SocialFeedModel {
-        let (app, _) = createTestClient()
+        let (app, _) = createTestClient(isolatedAnalytics: true)
         try? await app.sessionManager.setCredentials(CredentialSet(sessionToken: "sess_123", sessionExpiresAt: Date().addingTimeInterval(3600)))
         let model = SocialFeedModel(pageSize: pageSize, cacheDirectory: folder)
         model.attach(social: SocialService(app: app), photos: PhotosService(app: app), currentUserId: user)
@@ -479,8 +479,11 @@ final class SocialFeedModelTests: XCTestCase {
                     while stream.hasBytesAvailable { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; data.append(buffer, count: n) }
                     return data
                 } ?? Data()
+                let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let events = body?["events"] as? [[String: Any]] ?? []
+                XCTAssertFalse(events.isEmpty)
                 batches.append(String(decoding: data, as: UTF8.self))
-                return emptyOK
+                return ok(#"{"tracked":\#(events.count),"retry_indices":[]}"#)
             }
             if request.httpMethod == "POST" { return emptyOK }
             return ok(page(["a", "b", "c"]))

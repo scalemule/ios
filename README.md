@@ -1177,3 +1177,59 @@ Use `LeaderboardSubmissionLedger(namespace:defaults:)` to scope a local
 submission marker to the board, account and period. The server remains the
 authority on first attempts and retries. Clear displayed profile/standing state
 when the authenticated account changes.
+## Foreground and conversion measurement
+
+Create one `AppUsage` on the main actor per app. Use the same client as the
+feed. The shared writer owns the session and delivery queue. Create it only
+where analytics collection is enabled. Do not send test activity as traffic.
+
+```swift
+let usage = AppUsage(events: .shared(client: app.client))
+```
+
+- Call `usage.activate()` when the scene becomes active. It counts the first
+  measured open once and each later activation. Call `usage.pause()` on
+  inactive and background transitions. Await `usage.flush()` on background.
+  Apps migrating an existing marker can instead use `resume()` and, only if
+  it returns true, emit their own `app_viewed` with the `visit` field and
+  `app_first_viewed` for a previously unmeasured installation.
+- Call `usage.viewed("feed")` on a tab change. Use `presented(_:id:)` and
+  `dismissed(id:)` with one stable ID for each overlay. The clock splits
+  time at transitions and every 15 seconds. Gaps over 30 seconds are
+  discarded. Foreground time is a measure of app visibility.
+- Set `usage.userId` to the signed-in ScaleMule user's identifier on auth
+  change and clear it at sign-out. Record successful outcomes with
+  `usage.track("sign_up_completed", ["method": "apple"])` or other stable
+  event names. Record pending and canceled actions separately. Do not include
+  contact details, free text, access codes or content in properties.
+- Pass an incoming URL to `AppCampaign(url:webHosts:appScheme:)`. Supply the
+  app's allowed hosts and scheme. Hand the result to `usage.opened(_:)`.
+  Only source, medium and an optional campaign are accepted on dedicated
+  entry routes. Use a separate explicit source and medium for push taps.
+  These events identify an observed referral, without install attribution.
+
+The dashboard reads version 1 of this measurement contract. Open Engagement
+and choose an ordered sequence of events starting with `app_first_viewed`.
+The SDK retries persisted batches with stable keys. Release the matching
+analytics migration and ingestion service before rolling out this version.
+The queue holds at most 1,000 events per application and gateway. An invalid
+event can be rejected. Delivery is not guaranteed across uninstall, queue
+overflow or a process exit before persistence.
+
+### Optional Apple Ads measurement
+
+On production iOS devices, an app can call
+`try await AppleAdsMeasurement.resolve()` close to its first measured open.
+If a result has `fields`, send them through
+`usage.track("apple_ads_attributed", fields)`. Persist completion at app
+scope and bound any retries to the first day. Nil means no usable response.
+A negative attribution with no fields is a completed check. Never fabricate
+a paid source from a missing or negative response.
+
+The [Apple attribution token](https://developer.apple.com/documentation/adservices/aaattribution/attributiontoken())
+goes directly to Apple. The helper disables redirects and persistent URL
+caching, excludes simulator and debug attempts, and returns a constrained
+set of campaign fields for positive matches. Keep this optional integration
+separate from Firebase automatic first-open collection. In apps using both,
+initialize Firebase independently and send product analytics to ScaleMule.
+Review privacy disclosures and test with a real eligible device install.
