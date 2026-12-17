@@ -162,3 +162,23 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertNotNil(error?.details?["pending_token"])
     }
 }
+
+extension HTTPClientTests {
+    func testCommandKeySurvivesFirstAttemptAndExplicitRetry() async {
+        let (app, _) = createTestClient()
+        let key = UUID().uuidString
+        defer { MockURLProtocol.requestHandler = nil }
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-idempotency-key"), key)
+            return TestFixtures.envelopedResponse(json: TestFixtures.userJSON)
+        }
+        for method in [HTTPMethod.post, .patch, .delete] {
+            let options = RequestOptions(method: method, path: "/v1/test", credential: .none,
+                                         headers: ["X-Idempotency-Key": key])
+            for _ in 0..<2 {
+                let result: ApiResponse<AuthUser> = await app.client.request(options)
+                XCTAssertTrue(result.isSuccess)
+            }
+        }
+    }
+}
