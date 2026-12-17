@@ -2,13 +2,14 @@ import XCTest
 import ScaleMuleCore
 
 extension XCTestCase {
-    public func createTestClient() -> (ScaleMuleApp, URLSession) {
+    public func createTestClient(isolatedAnalytics: Bool = false) -> (ScaleMuleApp, URLSession) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         let urlSession = URLSession(configuration: config)
 
         let appConfig = Configuration(
-            apiKey: "pk_test_abc123",
+            // Separate the persisted retry queue from other test processes.
+            apiKey: isolatedAnalytics ? "test-" + UUID().uuidString : "pk_test_abc123",
             environment: .development,
             maxRetries: 0,
             debug: true
