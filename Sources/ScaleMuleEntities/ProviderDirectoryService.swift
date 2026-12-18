@@ -44,7 +44,7 @@ public struct CareInbox: Decodable, Sendable {
     public let id, page, service, kind, state: String
     public let pets, cents: Int
     public let provider, reviewed, blocked: Bool
-    public let starts, ends: Int?
+    public let starts, ends, hold_until: Int?
     public let messages: [Note]
   }
   public let items: [Item]
