@@ -87,6 +87,7 @@ Apps pin a verified SDK revision and ship a new build to deliver SDK changes to 
 | `ScaleMuleCommunityMaps` | Community map guides: a guide's towns and places, a town drawn from its atlas with glowing streets (`AtlasMapView`), sharing a place at street level with photos or video |
 | `ScaleMuleLeaderboard` | Boards with daily, weekly, monthly or all-time periods: rankings, a player's own place, team standings, records, sending a score, and the name and team a player is shown with |
 | `ScaleMuleContests` | Recurring public votes people enter themselves ("Pet of the Month"): the round ranked, entering with a photo, a link to share, one vote a day, the last winner |
+| `ScaleMuleEngagement` | What a person or their pet has done and earned: stamps, a weekly streak, three picks a week, short quizzes, a collection of saved things |
 
 ## Quick Start
 
@@ -404,6 +405,45 @@ let last = await contests.latestResult("pet-of-the-month")   // the last finishe
 ```
 
 Use `uploadEntryPhoto` for the entry's photo, not `PhotosService.uploadPublic`: the contest gives the upload to Photos under its own size policy, and needs the upload's file id. An entry's `photo` is nil while Photos checks it (`isWaitingForPhoto`); it joins `entries` by itself, so read the round again after a few seconds. `photo.url(forWidth:scale:)` picks the copy for a view's width. A refused photo (`needsAnotherPhoto`, with `photoRefusal` saying why) is replaced by entering the same one again with another photo. `withdraw(entryId:)` takes an entry out; entering it again brings it back with its votes. For a contest by area (`contest.isByArea`) pass `areaKey` to `current` and in the draft. A round page holds 100 entries at most; pass `offset` to `current` for the next page. Voting, entering, withdrawing and uploading answer `.notSignedIn` without sending anything when no one is signed in.
+
+## Stamps, streaks, picks and quizzes (Engagement)
+
+Engagement keeps what a person or their pet has done in an app and what they have earned for it. An app's staff decide what counts in ScaleMule: stamps and how each is earned, a weekly streak, three picks a week, short quizzes and a collection of saved things. Each part is off until the app switches it on, and `summary()` says which are on, so build the screens to leave out what is off.
+
+```swift
+import ScaleMuleEngagement
+
+let engagement = EngagementService(app: app)
+
+// Home: streak, the person's stamps, this week's picks, in one read.
+guard case .success(let home) = await engagement.summary(entityIds: pets.map(\.id)) else { return }
+home.switches.streaks                      // show the streak only when true
+home.streak?.current                       // weeks in a row; a protected week keeps the row
+home.stamp("welcome")?.steps               // first steps, and which are done
+home.picks?.picks                          // discover, learn, play
+
+// Stamps nobody has been shown yet: the person's and their pets'.
+if !home.newStamps.isEmpty {
+    celebrate(home.newStamps)
+    await engagement.markSeen(home.newStamps)
+}
+
+// A pet's shelf (the person must look after the pet).
+let shelf = await engagement.stamps(entityId: pet.id)
+
+// A quiz, one question at a time. The right answer comes back with the answer.
+guard case .success(let quiz) = await engagement.quiz(id: pick.refId), let question = quiz.next else { return }
+switch await engagement.answer(quizId: quiz.id, position: question.position, choice: chosen) {
+case .success(let answer): show(answer.correct, answer.explanation, answer.newStamps)
+case .failure(let error): if case .answerInOrder = EngagementError(error) { reload() }
+}
+
+// Save a place or a rescue; the list holds references, the app reads the thing itself where it lives.
+_ = await engagement.save(kind: "place", refId: place.id)
+let saved = await engagement.collection(kind: "place")
+```
+
+Nothing here says "this happened". A quiz is finished by answering its questions and a thing is saved by saving it; what people do elsewhere in the app (a vote, a shared photo) is reported by the service that did it and shows up in the next `summary()`. Weekly picks (`picks()`) need no account; everything else does, and is refused before anything is sent when no one is signed in (`EngagementError.notSignedIn`). A part the app has not switched on answers `.featureOff`: hide it. `refId` travels as one part of a path: up to 128 characters without spaces or `/ \ ? # %`.
 
 ## Leaderboards (Leaderboard)
 
