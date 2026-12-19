@@ -86,6 +86,7 @@ Apps pin a verified SDK revision and ship a new build to deliver SDK changes to 
 | `ScaleMuleMediaPosts` | A photo and video feed kit: `MediaPost`, `MediaPostPublisher`, `SocialFeedModel` (everyone / mine / nearby, saved first page, new-post polling, likes, hiding), `RemotePhotoView`, `RemoteVideoView`, `ProfileAvatarView` |
 | `ScaleMuleCommunityMaps` | Community map guides: a guide's towns and places, a town drawn from its atlas with glowing streets (`AtlasMapView`), sharing a place at street level with photos or video |
 | `ScaleMuleLeaderboard` | Boards with daily, weekly, monthly or all-time periods: rankings, a player's own place, team standings, records, sending a score, and the name and team a player is shown with |
+| `ScaleMuleContests` | Recurring public votes people enter themselves ("Pet of the Month"): the round ranked, entering with a photo, a link to share, one vote a day, the last winner |
 
 ## Quick Start
 
@@ -356,6 +357,53 @@ let result = await maps.finish(receipt.id)                      // .published, .
 ```
 
 Show `guide.policy.text` and `guide.policy.publicStreetText` before the first send: sending records that the person agreed to them. A guide that publishes without an editor answers `.published` (or `.pending` while the photos are checked; ask `finish` again); every other guide, and anything the server will not show as given (a house number in the street or the title), answers `.review`. `mine()` lists the person's contributions and `withdraw(_:)` takes one back. `MapMediaStore` and `MapMediaImage` load the guide's pictures (fetched once, scaled, kept on disk).
+
+## Contests (Contests)
+
+A contest is a public vote people enter themselves, such as a "Pet of the Month". It runs in rounds: a month or a week, for everyone or one per area. A signed-in person enters something they look after (a shared entity, see Entities) with one photo and gets a link to share; signed-in people vote, a set number of times a day. The app's rules for a contest (period, votes a day, entries a person, the rules page) are set in ScaleMule and come back with every page.
+
+```swift
+import ScaleMuleContests
+
+let contests = ContestsService(app: app)
+
+// Read: no sign-in needed. Signed in, the page also has the person's own entries and votes left.
+guard case .success(let page) = await contests.current("pet-of-the-month") else { return }
+page.entries                      // listed entries, most votes first, each with rank, votes and photo
+page.mine                         // the person's own, including one whose photo is still being checked
+page.voter.votesLeftToday         // 0 with no one signed in
+page.round.endsAt                 // when the round closes
+
+// Enter: show page.contest.rulesURL first, then upload the photo and name it.
+guard case .success(let fileId) = await contests.uploadEntryPhoto(jpeg, filename: "biscuit.jpg") else { return }
+let draft = ContestEntryDraft(entityId: pet.id, name: pet.name, detail: "Tabby, 4 years",
+                              caption: "Loves the windowsill.", photoFileId: fileId)
+switch await contests.enter("pet-of-the-month", draft, acceptingRulesVersion: page.contest.rulesVersion) {
+case .success(let entered): share(entered.mine.first?.shareURL)
+case .failure(let error):
+    switch ContestError(error) {
+    case .photoRefused(let message), .alreadyEntered(let message), .entryLimit(let message): show(message)
+    case .rulesChanged: showRulesAgain()
+    case .notSignedIn: askToSignIn()
+    default: show(error.userFacingMessage)
+    }
+}
+
+// Vote
+switch await contests.vote(entryId: entry.id) {
+case .success(let voted): update(voted.entry.votes, voted.entry.rank, voted.voter.votesLeftToday)
+case .failure(let error):
+    if case .dailyVoteUsed(let message) = ContestError(error) { show(message) }   // "You have voted today. Come back tomorrow."
+}
+
+// A shared link opened in the app
+if let code = ContestsService.shareCode(from: url),
+   case .success(let shared) = await contests.entry(code: code) { open(shared.entry) }
+
+let last = await contests.latestResult("pet-of-the-month")   // the last finished round's winner, or nil
+```
+
+Use `uploadEntryPhoto` for the entry's photo, not `PhotosService.uploadPublic`: the contest gives the upload to Photos under its own size policy, and needs the upload's file id. An entry's `photo` is nil while Photos checks it (`isWaitingForPhoto`); it joins `entries` by itself, so read the round again after a few seconds. `photo.url(forWidth:scale:)` picks the copy for a view's width. A refused photo (`needsAnotherPhoto`, with `photoRefusal` saying why) is replaced by entering the same one again with another photo. `withdraw(entryId:)` takes an entry out; entering it again brings it back with its votes. For a contest by area (`contest.isByArea`) pass `areaKey` to `current` and in the draft. A round page holds 100 entries at most; pass `offset` to `current` for the next page. Voting, entering, withdrawing and uploading answer `.notSignedIn` without sending anything when no one is signed in.
 
 ## Leaderboards (Leaderboard)
 

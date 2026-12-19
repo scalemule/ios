@@ -22,5 +22,6 @@
 @_exported import ScaleMuleConnections
 @_exported import ScaleMuleCommunityMaps
 @_exported import ScaleMuleLeaderboard
+@_exported import ScaleMuleContests
 
 @_exported import ScaleMuleCommerce
