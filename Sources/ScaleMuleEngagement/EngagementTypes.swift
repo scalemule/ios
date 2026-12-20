@@ -250,8 +250,13 @@ public struct EngagementSwitches: Sendable, Decodable, Equatable {
     public let collections: Bool
     public let sharing: Bool
     public let reminders: Bool
+    public let challenges: Bool
+    /// The yearly summary.
+    public let recaps: Bool
+    /// Pet friends and their private comparison.
+    public let comparisons: Bool
 
-    public var anyOn: Bool { awards || streaks || picks || quizzes || collections }
+    public var anyOn: Bool { awards || streaks || picks || quizzes || collections || challenges || recaps || comparisons }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -262,10 +267,13 @@ public struct EngagementSwitches: Sendable, Decodable, Equatable {
         collections = try c.decodeIfPresent(Bool.self, forKey: .collections) ?? false
         sharing = try c.decodeIfPresent(Bool.self, forKey: .sharing) ?? false
         reminders = try c.decodeIfPresent(Bool.self, forKey: .reminders) ?? false
+        challenges = try c.decodeIfPresent(Bool.self, forKey: .challenges) ?? false
+        recaps = try c.decodeIfPresent(Bool.self, forKey: .recaps) ?? false
+        comparisons = try c.decodeIfPresent(Bool.self, forKey: .comparisons) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
-        case awards, streaks, picks, quizzes, collections, sharing, reminders
+        case awards, streaks, picks, quizzes, collections, sharing, reminders, challenges, recaps, comparisons
     }
 }
 
@@ -281,12 +289,17 @@ public struct EngagementSummary: Sendable, Decodable, Equatable {
     public let newStamps: [EngagementStamp]
     /// Nil when picks are off or the week has none.
     public let picks: EngagementPicks?
+    /// Open challenges, and those that ended in the last week.
+    public let challenges: [EngagementChallenge]
+    /// Pets asked about that are not this person's to manage, or could not be checked just now.
+    public let entitiesSkipped: [String]
     public let savedCount: Int
 
     public func stamp(_ key: String) -> EngagementStamp? { stamps.first { $0.key == key } }
 
     private enum CodingKeys: String, CodingKey {
-        case switches, streak, stamps, picks
+        case switches, streak, stamps, picks, challenges
+        case entitiesSkipped = "entities_skipped"
         case newStamps = "new_stamps"
         case savedCount = "saved_count"
     }
@@ -298,6 +311,8 @@ public struct EngagementSummary: Sendable, Decodable, Equatable {
         stamps = try c.decodeIfPresent([EngagementStamp].self, forKey: .stamps) ?? []
         newStamps = try c.decodeIfPresent([EngagementStamp].self, forKey: .newStamps) ?? []
         picks = try c.decodeIfPresent(EngagementPicks.self, forKey: .picks)
+        challenges = try c.decodeIfPresent([EngagementChallenge].self, forKey: .challenges) ?? []
+        entitiesSkipped = try c.decodeIfPresent([String].self, forKey: .entitiesSkipped) ?? []
         savedCount = try c.decodeIfPresent(Int.self, forKey: .savedCount) ?? 0
     }
 }
@@ -334,12 +349,15 @@ public struct EngagementQuiz: Sendable, Decodable, Equatable, Identifiable {
     public let answered: Int
     public let correctCount: Int
     public let completed: Bool
+    /// A personality game: no right answers, and an outcome at the end.
+    public let isPersonality: Bool
+    public let outcome: EngagementOutcome?
 
     /// The next question to answer, or nil when the quiz is finished.
     public var next: EngagementQuestion? { questions.first { !$0.isAnswered } }
 
     private enum CodingKeys: String, CodingKey {
-        case id, slug, title, intro, questions, answered, completed
+        case id, slug, title, intro, questions, answered, completed, kind, outcome
         case questionCount = "question_count"
         case correctCount = "correct_count"
     }
@@ -355,6 +373,8 @@ public struct EngagementQuiz: Sendable, Decodable, Equatable, Identifiable {
         answered = try c.decodeIfPresent(Int.self, forKey: .answered) ?? 0
         correctCount = try c.decodeIfPresent(Int.self, forKey: .correctCount) ?? 0
         completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
+        isPersonality = try c.decodeIfPresent(String.self, forKey: .kind) == "personality"
+        outcome = try c.decodeIfPresent(EngagementOutcome.self, forKey: .outcome)
     }
 }
 
@@ -373,9 +393,11 @@ public struct EngagementAnswer: Sendable, Decodable, Equatable {
     public let completed: Bool
     /// Stamps this answer earned.
     public let newStamps: [EngagementStamp]
+    /// What a personality game says, with its last answer.
+    public let outcome: EngagementOutcome?
 
     private enum CodingKeys: String, CodingKey {
-        case position, chosen, correct, explanation, answered, completed
+        case position, chosen, correct, explanation, answered, completed, outcome
         case correctIndex = "correct_index"
         case correctCount = "correct_count"
         case questionCount = "question_count"
@@ -394,6 +416,7 @@ public struct EngagementAnswer: Sendable, Decodable, Equatable {
         questionCount = try c.decodeIfPresent(Int.self, forKey: .questionCount) ?? 0
         completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
         newStamps = try c.decodeIfPresent([EngagementStamp].self, forKey: .newStamps) ?? []
+        outcome = try c.decodeIfPresent(EngagementOutcome.self, forKey: .outcome)
     }
 }
 
@@ -480,6 +503,8 @@ public enum EngagementError: Error, Equatable, Sendable {
     case collectionFull(String)
     /// Whether the person looks after this pet could not be checked. Try again.
     case tryAgain(String)
+    /// The pet has other owners now: what was agreed to is over. Ask again.
+    case ownersChanged(String)
     /// What was asked for is not there (any more): a quiz that has ended, a pet
     /// the person does not look after.
     case notFound(String)
@@ -493,6 +518,7 @@ public enum EngagementError: Error, Equatable, Sendable {
         case "ACCOUNT_DELETED": self = .accountDeleted
         case "COLLECTION_FULL": self = .collectionFull(error.message)
         case "ENTITY_ACCESS_NOT_READY": self = .tryAgain(error.message)
+        case "OWNERS_CHANGED": self = .ownersChanged(error.message)
         default:
             switch error.statusCode {
             case 401: self = .notSignedIn

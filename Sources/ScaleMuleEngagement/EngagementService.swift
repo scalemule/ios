@@ -259,14 +259,14 @@ public final class EngagementService: ServiceModule {
         ))
     }
 
-    private static let notSignedIn = ApiError(
+    static let notSignedIn = ApiError(
         code: .unauthorized,
         message: "Sign in to do this.",
         statusCode: 401,
         rawCode: notSignedInCode
     )
 
-    private func isSignedIn() async -> Bool {
+    func isSignedIn() async -> Bool {
         let session = await client.sessionManager.sessionToken
         let access = await client.sessionManager.accessToken
         return session != nil || access != nil
@@ -299,7 +299,7 @@ public final class EngagementService: ServiceModule {
     }
 }
 
-private extension ApiResponse {
+extension ApiResponse {
     func map<U>(_ transform: (T) -> U) -> ApiResponse<U> {
         switch self {
         case .success(let value): return .success(transform(value))
