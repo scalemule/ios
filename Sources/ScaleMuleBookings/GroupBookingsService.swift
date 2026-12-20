@@ -239,3 +239,12 @@ public struct GroupAttendance: Sendable, Equatable {
         self.entityIds = entityIds
     }
 }
+
+private extension ApiResponse {
+    func map<U>(_ transform: (T) -> U) -> ApiResponse<U> {
+        switch self {
+        case .success(let value): return .success(transform(value))
+        case .failure(let error): return .failure(error)
+        }
+    }
+}

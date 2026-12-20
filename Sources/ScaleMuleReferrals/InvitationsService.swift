@@ -65,3 +65,12 @@ public struct Invitation: Sendable, Decodable, Equatable {
         joined = try c.decodeIfPresent(Int.self, forKey: .joined) ?? 0
     }
 }
+
+private extension ApiResponse {
+    func map<U>(_ transform: (T) -> U) -> ApiResponse<U> {
+        switch self {
+        case .success(let value): return .success(transform(value))
+        case .failure(let error): return .failure(error)
+        }
+    }
+}
