@@ -98,7 +98,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("PUT", "/v1/engagement/me/reminder"):
-                let body = self.bodyJSON(request)
+                let body = self.bodyJSON(request) ?? [:]
                 XCTAssertEqual(body["on"] as? Bool, true)
                 XCTAssertEqual(body["weekday"] as? Int, 4)
                 XCTAssertEqual(body["hour"] as? Int, 17)
@@ -128,7 +128,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/engagement/shares"):
-                XCTAssertEqual(self.bodyJSON(request)["award_id"] as? String, "award-1")
+                XCTAssertEqual(self.bodyJSON(request)?["award_id"] as? String, "award-1")
                 return self.answer("{\"id\": \"s1\", \"state\": \"waiting\", \"token\": null, \"agreed\": 1, \"agreed_by_me\": true, \(card)}")
             case ("POST", "/v1/engagement/shares/s1/approve"):
                 return self.answer("{\"id\": \"s1\", \"state\": \"on\", \"token\": \"176bd0faaccd4183857514a69c68d401\", \"agreed\": 2, \"agreed_by_me\": true, \(card)}")
@@ -155,7 +155,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/engagement/entities/rex/friends"):
-                XCTAssertEqual(self.bodyJSON(request)["entity_id"] as? String, "luna")
+                XCTAssertEqual(self.bodyJSON(request)?["entity_id"] as? String, "luna")
                 return self.answer("{\(row), \"state\": \"waiting\"}")
             case ("GET", "/v1/engagement/entities/rex/friends"):
                 return self.answer("{\"friends\": [{\(row), \"state\": \"on\"}, {\(row.replacingOccurrences(of: "f1", with: "f2")), \"state\": \"a-later-state\"}]}")
