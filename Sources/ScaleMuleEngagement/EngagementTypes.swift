@@ -467,7 +467,7 @@ public struct EngagementSaveResult: Sendable, Decodable, Equatable {
 // MARK: - Errors
 
 /// Why the service refused, from an error's `rawCode`.
-public enum EngagementError: Equatable, Sendable {
+public enum EngagementError: Error, Equatable, Sendable {
     /// No one is signed in.
     case notSignedIn
     /// The app has not switched this part on. Hide it.
@@ -480,6 +480,9 @@ public enum EngagementError: Equatable, Sendable {
     case collectionFull(String)
     /// Whether the person looks after this pet could not be checked. Try again.
     case tryAgain(String)
+    /// What was asked for is not there (any more): a quiz that has ended, a pet
+    /// the person does not look after.
+    case notFound(String)
     case other(String)
 
     public init(_ error: ApiError) {
@@ -490,7 +493,12 @@ public enum EngagementError: Equatable, Sendable {
         case "ACCOUNT_DELETED": self = .accountDeleted
         case "COLLECTION_FULL": self = .collectionFull(error.message)
         case "ENTITY_ACCESS_NOT_READY": self = .tryAgain(error.message)
-        default: self = error.statusCode == 401 ? .notSignedIn : .other(error.message)
+        default:
+            switch error.statusCode {
+            case 401: self = .notSignedIn
+            case 404: self = .notFound(error.message)
+            default: self = .other(error.message)
+            }
         }
     }
 }

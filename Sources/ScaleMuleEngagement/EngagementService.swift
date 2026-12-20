@@ -25,10 +25,11 @@ import ScaleMuleCore
 /// }
 ///
 /// // A quiz, one question at a time
-/// guard case .success(var quiz) = await engagement.quiz(id: pick.refId) else { return }
+/// guard case .success(let quiz) = await engagement.quiz(id: pick.refId) else { return }
 /// if let question = quiz.next,
 ///    case .success(let answer) = await engagement.answer(quizId: quiz.id, position: question.position, choice: 1) {
 ///     show(answer.correct, answer.explanation, answer.newStamps)
+///     // read the quiz again for the next question
 /// }
 ///
 /// // Save a place
@@ -102,16 +103,27 @@ public final class EngagementService: ServiceModule {
 
     @discardableResult
     public func markSeen(awardIds: [String]) async -> ApiResponse<Int> {
-        let ids = Array(awardIds.filter { !$0.isEmpty }.prefix(50))
+        let ids = awardIds.filter { !$0.isEmpty }
         guard !ids.isEmpty else { return .success(0) }
         guard await isSignedIn() else { return .failure(Self.notSignedIn) }
-        let answer: ApiResponse<Marked> = await client.request(RequestOptions(
-            method: .post,
-            path: "/v1/engagement/stamps/seen",
-            body: ["award_ids": ids],
-            credential: .accessToken
-        ))
-        return answer.map(\.marked)
+        // The service takes fifty at a time.
+        var marked = 0
+        var start = 0
+        while start < ids.count {
+            let part = Array(ids[start..<min(start + 50, ids.count)])
+            let answer: ApiResponse<Marked> = await client.request(RequestOptions(
+                method: .post,
+                path: "/v1/engagement/stamps/seen",
+                body: ["award_ids": part],
+                credential: .accessToken
+            ))
+            switch answer {
+            case .success(let done): marked += done.marked
+            case .failure(let error): return .failure(error)
+            }
+            start += 50
+        }
+        return .success(marked)
     }
 
     // MARK: - Streak
@@ -239,7 +251,9 @@ public final class EngagementService: ServiceModule {
         }
         return await client.request(RequestOptions(
             method: method,
-            path: "/v1/engagement/me/collection/\(Self.segment(kind))/\(Self.segment(refId))",
+            // Both were checked just above and go in as they are: the client encodes a path
+            // once, so encoding here as well would store a different reference.
+            path: "/v1/engagement/me/collection/\(kind)/\(refId)",
             body: method == .put ? [:] : nil,
             credential: .accessToken
         ))
@@ -261,18 +275,19 @@ public final class EngagementService: ServiceModule {
     private static let kindAllowed = Set("abcdefghijklmnopqrstuvwxyz0123456789._-")
 
     static func isKind(_ text: String) -> Bool {
-        !text.isEmpty && text.count <= 32 && text.allSatisfy { kindAllowed.contains($0) }
+        !text.isEmpty && text.count <= 32 && text != "." && text != ".." && text.allSatisfy { kindAllowed.contains($0) }
     }
 
     private static let notInReference = CharacterSet.whitespacesAndNewlines
         .union(.controlCharacters)
         .union(CharacterSet(charactersIn: "/\\?#%"))
 
-    /// 1 to 128 characters (in any script) with no white space, control
-    /// characters or characters that mean something in an address (`/ \ ? # %`):
-    /// the reference travels as one part of a path.
+    /// 1 to 128 characters (in any script, counted as the service counts them:
+    /// Unicode scalars) with no white space, control characters or characters
+    /// that mean something in an address (`/ \ ? # %`): the reference travels
+    /// as one part of a path.
     static func isReference(_ text: String) -> Bool {
-        guard !text.isEmpty, text.count <= 128, text != ".", text != ".." else { return false }
+        guard !text.isEmpty, text.unicodeScalars.count <= 128, text != ".", text != ".." else { return false }
         return !text.unicodeScalars.contains { notInReference.contains($0) }
     }
 

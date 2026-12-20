@@ -213,6 +213,26 @@ final class EngagementServiceTests: XCTestCase {
         }
     }
 
+    func testManyNewStampsAreMarkedFiftyAtATime() async {
+        let engagement = await service(signedIn: true)
+        var sizes: [Int] = []
+        MockURLProtocol.requestHandler = { request in
+            let count = (self.bodyJSON(request)?["award_ids"] as? [String])?.count ?? -1
+            sizes.append(count)
+            return TestFixtures.envelopedResponse(json: "{\"marked\": \(count)}")
+        }
+        let marked = assertApiSuccess(await engagement.markSeen(awardIds: (1...120).map { "award-\($0)" }))
+        XCTAssertEqual(marked, 120)
+        XCTAssertEqual(sizes, [50, 50, 20])
+    }
+
+    func testWhatIsNoLongerThereIsNamed() async {
+        let engagement = await service(signedIn: true)
+        MockURLProtocol.requestHandler = { _ in self.refusal(404, "NOT_FOUND", "No such quiz.") }
+        let gone = await engagement.quiz(id: "0195d0c2-0000-7000-8000-000000000001")
+        XCTAssertEqual(gone.error.map(EngagementError.init), .notFound("No such quiz."))
+    }
+
     func testADeletedAccountIsNamed() async {
         let engagement = await service(signedIn: true)
         MockURLProtocol.requestHandler = { _ in self.refusal(410, "ACCOUNT_DELETED", "This account was deleted.") }
@@ -345,20 +365,29 @@ final class EngagementServiceTests: XCTestCase {
         }
         _ = assertApiSuccess(await engagement.save(kind: "place", refId: "парк-ларки"))
         _ = assertApiSuccess(await engagement.save(kind: "place", refId: "公园🐾"))
-        XCTAssertEqual(sent.count, 2)
+        _ = assertApiSuccess(await engagement.save(kind: "place", refId: "a:b+c"))
+        // Encoded once: the service decodes once and stores the reference as it was given.
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(sent[0], "place/%D0%BF%D0%B0%D1%80%D0%BA-%D0%BB%D0%B0%D1%80%D0%BA%D0%B8")
+        XCTAssertEqual(sent[0].removingPercentEncoding, "place/парк-ларки")
+        XCTAssertEqual(sent[1].removingPercentEncoding, "place/公园🐾")
+        XCTAssertEqual(sent[2].removingPercentEncoding, "place/a:b+c")
         for part in sent {
-            XCTAssertTrue(part.hasPrefix("place/"))
             XCTAssertEqual(part.components(separatedBy: "/").count, 2)
-            XCTAssertTrue(part.contains("%"), "sent percent-encoded: \(part)")
+            XCTAssertFalse(part.contains("%25"), "encoded twice: \(part)")
         }
         // What cannot be one part of a path is refused here, and nothing is sent.
-        for bad in ["", "two words", "a/b", "a?b", "a#b", "50%", "..", String(repeating: "я", count: 129)] {
+        // Sixty-five flags are 130 characters as the service counts them.
+        let flags = String(repeating: "🇧🇬", count: 65)
+        for bad in ["", "two words", "a/b", "a?b", "a#b", "50%", "..", String(repeating: "я", count: 129), flags] {
             let refused = await engagement.save(kind: "place", refId: bad)
             XCTAssertEqual(refused.error?.rawCode, "INVALID_FORMAT", bad)
         }
         let badKind = await engagement.save(kind: "Place", refId: "a")
         XCTAssertEqual(badKind.error?.rawCode, "INVALID_FORMAT")
-        XCTAssertEqual(sent.count, 2)
+        let dots = await engagement.save(kind: "..", refId: "a")
+        XCTAssertEqual(dots.error?.rawCode, "INVALID_FORMAT")
+        XCTAssertEqual(sent.count, 3)
         XCTAssertTrue(EngagementService.isReference(String(repeating: "я", count: 128)))
         XCTAssertTrue(EngagementService.isReference(String(repeating: "🐾", count: 128)))
     }
