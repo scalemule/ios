@@ -23,5 +23,6 @@
 @_exported import ScaleMuleCommunityMaps
 @_exported import ScaleMuleLeaderboard
 @_exported import ScaleMuleContests
+@_exported import ScaleMuleEngagement
 
 @_exported import ScaleMuleCommerce
