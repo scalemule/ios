@@ -255,8 +255,10 @@ public struct EngagementSwitches: Sendable, Decodable, Equatable {
     public let recaps: Bool
     /// Pet friends and their private comparison.
     public let comparisons: Bool
+    /// Perks a stamp opens.
+    public let rewards: Bool
 
-    public var anyOn: Bool { awards || streaks || picks || quizzes || collections || challenges || recaps || comparisons }
+    public var anyOn: Bool { awards || streaks || picks || quizzes || collections || challenges || recaps || comparisons || rewards }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -270,10 +272,11 @@ public struct EngagementSwitches: Sendable, Decodable, Equatable {
         challenges = try c.decodeIfPresent(Bool.self, forKey: .challenges) ?? false
         recaps = try c.decodeIfPresent(Bool.self, forKey: .recaps) ?? false
         comparisons = try c.decodeIfPresent(Bool.self, forKey: .comparisons) ?? false
+        rewards = try c.decodeIfPresent(Bool.self, forKey: .rewards) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
-        case awards, streaks, picks, quizzes, collections, sharing, reminders, challenges, recaps, comparisons
+        case awards, streaks, picks, quizzes, collections, sharing, reminders, challenges, recaps, comparisons, rewards
     }
 }
 

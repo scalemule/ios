@@ -373,7 +373,7 @@ extension EngagementService {
         await send(.get, "friendships/\(Self.segment(friendshipId))/compare")
     }
 
-    private func send<T: Decodable & Sendable>(
+    func send<T: Decodable & Sendable>(
         _ method: HTTPMethod, _ path: String, query: [String: String]? = nil, body: [String: any Sendable]? = nil
     ) async -> ApiResponse<T> {
         guard await isSignedIn() else { return .failure(Self.notSignedIn) }
