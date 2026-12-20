@@ -371,7 +371,7 @@ extension EngagementService {
     ) async -> ApiResponse<T> {
         guard await isSignedIn() else { return .failure(Self.notSignedIn) }
         return await client.request(RequestOptions(
-            method: method, path: "/v1/engagement/" + path, query: query, body: body, credential: .accessToken
+            method: method, path: "/v1/engagement/" + path, body: body, query: query, credential: .accessToken
         ))
     }
 
