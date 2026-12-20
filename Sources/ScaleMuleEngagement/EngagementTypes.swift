@@ -474,6 +474,8 @@ public enum EngagementError: Equatable, Sendable {
     case featureOff
     /// Quiz questions are answered in order.
     case answerInOrder
+    /// The account was deleted while its session was still open. Sign the person out.
+    case accountDeleted
     /// The person has saved as many things as one collection holds.
     case collectionFull(String)
     /// Whether the person looks after this pet could not be checked. Try again.
@@ -485,6 +487,7 @@ public enum EngagementError: Equatable, Sendable {
         case EngagementService.notSignedInCode: self = .notSignedIn
         case "FEATURE_OFF": self = .featureOff
         case "ANSWER_IN_ORDER": self = .answerInOrder
+        case "ACCOUNT_DELETED": self = .accountDeleted
         case "COLLECTION_FULL": self = .collectionFull(error.message)
         case "ENTITY_ACCESS_NOT_READY": self = .tryAgain(error.message)
         default: self = error.statusCode == 401 ? .notSignedIn : .other(error.message)

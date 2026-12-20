@@ -125,6 +125,18 @@ public final class EngagementService: ServiceModule {
         return answer.map(\.streak)
     }
 
+    // MARK: - What is switched on
+
+    /// Which parts the app has switched on. Needs no account, so an app can
+    /// show the way in (a Save button, the week's picks) to someone who has
+    /// not signed in yet. A signed-in caller gets the same in `summary()`.
+    public func switches() async -> ApiResponse<EngagementSwitches> {
+        let answer: ApiResponse<SwitchesAnswer> = await client.request(RequestOptions(
+            method: .get, path: "/v1/engagement/switches", credential: .none
+        ))
+        return answer.map(\.switches)
+    }
+
     // MARK: - Weekly picks
 
     /// This week's picks, or nil when the week has none. Needs no account;
@@ -205,6 +217,10 @@ public final class EngagementService: ServiceModule {
 
     private struct StreakAnswer: Decodable, Sendable {
         let streak: EngagementStreak?
+    }
+
+    private struct SwitchesAnswer: Decodable, Sendable {
+        let switches: EngagementSwitches
     }
 
     private struct PicksAnswer: Decodable, Sendable {

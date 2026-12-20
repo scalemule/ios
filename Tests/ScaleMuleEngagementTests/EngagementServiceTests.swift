@@ -197,6 +197,29 @@ final class EngagementServiceTests: XCTestCase {
         XCTAssertNil(none ?? nil)
     }
 
+    func testWhatIsOnIsReadWithoutAnAccountEvenWhenSomeoneIsSignedIn() async {
+        for signedIn in [false, true] {
+            let engagement = await service(signedIn: signedIn)
+            MockURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.url?.path, "/v1/engagement/switches")
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                return TestFixtures.envelopedResponse(json: "{\"switches\": \(Self.switchesJSON)}")
+            }
+            let on = assertApiSuccess(await engagement.switches())
+            XCTAssertEqual(on?.collections, true)
+            XCTAssertEqual(on?.sharing, false)
+            XCTAssertEqual(on?.anyOn, true)
+        }
+    }
+
+    func testADeletedAccountIsNamed() async {
+        let engagement = await service(signedIn: true)
+        MockURLProtocol.requestHandler = { _ in self.refusal(410, "ACCOUNT_DELETED", "This account was deleted.") }
+        let refused = await engagement.save(kind: "place", refId: "heather-farm")
+        XCTAssertEqual(refused.error.map(EngagementError.init), .accountDeleted)
+    }
+
     func testPicksAreReadWithoutAnAccountAndAgainWhenTheSessionHasEnded() async {
         let anonymous = await service(signedIn: false)
         MockURLProtocol.requestHandler = { request in

@@ -443,7 +443,7 @@ _ = await engagement.save(kind: "place", refId: place.id)
 let saved = await engagement.collection(kind: "place")
 ```
 
-Nothing here says "this happened". A quiz is finished by answering its questions and a thing is saved by saving it; what people do elsewhere in the app (a vote, a shared photo) is reported by the service that did it and shows up in the next `summary()`. Weekly picks (`picks()`) need no account; everything else does, and is refused before anything is sent when no one is signed in (`EngagementError.notSignedIn`). A part the app has not switched on answers `.featureOff`: hide it. `refId` travels as one part of a path: up to 128 characters without spaces or `/ \ ? # %`.
+Nothing here says "this happened". A quiz is finished by answering its questions and a thing is saved by saving it; what people do elsewhere in the app (a vote, a shared photo) is reported by the service that did it and shows up in the next `summary()`. Weekly picks (`picks()`) and what is switched on (`switches()`) need no account; everything else does, and is refused before anything is sent when no one is signed in (`EngagementError.notSignedIn`). A part the app has not switched on answers `.featureOff`: hide it. `refId` travels as one part of a path: up to 128 characters without spaces or `/ \ ? # %`.
 
 ## Leaderboards (Leaderboard)
 
