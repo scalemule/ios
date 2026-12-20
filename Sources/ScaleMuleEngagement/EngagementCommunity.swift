@@ -200,6 +200,8 @@ public struct EngagementShare: Sendable, Decodable, Equatable, Identifiable {
     public let subjectId: String
     /// `stamp` or `recap`.
     public let item: String
+    /// The stamp's `awardId`, or the year.
+    public let itemRef: String?
     /// Owners who agreed, and how many have to.
     public let agreed: Int
     public let needed: Int
@@ -207,6 +209,7 @@ public struct EngagementShare: Sendable, Decodable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, state, token, item, agreed, needed
+        case itemRef = "item_ref"
         case subjectKind = "subject_kind"
         case subjectId = "subject_id"
         case agreedByMe = "agreed_by_me"
