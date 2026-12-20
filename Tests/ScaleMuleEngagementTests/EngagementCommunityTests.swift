@@ -98,7 +98,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("PUT", "/v1/engagement/me/reminder"):
-                let body = try self.bodyJSON(request)
+                let body = self.bodyJSON(request)
                 XCTAssertEqual(body["on"] as? Bool, true)
                 XCTAssertEqual(body["weekday"] as? Int, 4)
                 XCTAssertEqual(body["hour"] as? Int, 17)
@@ -114,7 +114,8 @@ final class EngagementCommunityTests: XCTestCase {
                 return self.refuse(500, "")
             }
         }
-        XCTAssertTrue(try value(await engagement.setReminder(on: true, weekday: 4, hour: 17)).on)
+        let reminder = try value(await engagement.setReminder(on: true, weekday: 4, hour: 17))
+        XCTAssertTrue(reminder.on)
         let year = try value(await engagement.recap(year: 2026, entityId: "pet-1"))
         XCTAssertEqual([year.weeksActive, year.bestRun, year.places, year.towns], [9, 4, 5, 2])
         XCTAssertEqual(year.stamps.first?.title, "First walk")
@@ -127,7 +128,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/engagement/shares"):
-                XCTAssertEqual(try self.bodyJSON(request)["award_id"] as? String, "award-1")
+                XCTAssertEqual(self.bodyJSON(request)["award_id"] as? String, "award-1")
                 return self.answer("{\"id\": \"s1\", \"state\": \"waiting\", \"token\": null, \"agreed\": 1, \"agreed_by_me\": true, \(card)}")
             case ("POST", "/v1/engagement/shares/s1/approve"):
                 return self.answer("{\"id\": \"s1\", \"state\": \"on\", \"token\": \"176bd0faaccd4183857514a69c68d401\", \"agreed\": 2, \"agreed_by_me\": true, \(card)}")
@@ -141,7 +142,8 @@ final class EngagementCommunityTests: XCTestCase {
         XCTAssertEqual(asked.state, .waiting)
         XCTAssertNil(asked.token)
         XCTAssertEqual([asked.agreed, asked.needed], [1, 2])
-        XCTAssertNotNil(try value(await engagement.approveShare(id: "s1")).token)
+        let approved = try value(await engagement.approveShare(id: "s1"))
+        XCTAssertNotNil(approved.token)
         _ = try value(await engagement.withdrawShare(id: "s1"))
         guard case .failure(let error) = await engagement.approveShare(id: "other") else { return XCTFail("not refused") }
         XCTAssertEqual(EngagementError(error), .ownersChanged("No."))
@@ -153,7 +155,7 @@ final class EngagementCommunityTests: XCTestCase {
         MockURLProtocol.requestHandler = { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/engagement/entities/rex/friends"):
-                XCTAssertEqual(try self.bodyJSON(request)["entity_id"] as? String, "luna")
+                XCTAssertEqual(self.bodyJSON(request)["entity_id"] as? String, "luna")
                 return self.answer("{\(row), \"state\": \"waiting\"}")
             case ("GET", "/v1/engagement/entities/rex/friends"):
                 return self.answer("{\"friends\": [{\(row), \"state\": \"on\"}, {\(row.replacingOccurrences(of: "f1", with: "f2")), \"state\": \"a-later-state\"}]}")
@@ -166,9 +168,11 @@ final class EngagementCommunityTests: XCTestCase {
                 return self.refuse(404, "NOT_FOUND")
             }
         }
-        XCTAssertEqual(try value(await engagement.askToCompare(entityId: "rex", with: "luna")).state, .waiting)
+        let asked = try value(await engagement.askToCompare(entityId: "rex", with: "luna"))
+        XCTAssertEqual(asked.state, .waiting)
         // A state a later service may add shows nothing rather than failing the list.
-        XCTAssertEqual(try value(await engagement.friends(entityId: "rex")).map(\.state), [.on, .ended])
+        let friends = try value(await engagement.friends(entityId: "rex"))
+        XCTAssertEqual(friends.map(\.state), [.on, .ended])
         let compared = try value(await engagement.compare(friendshipId: "f1"))
         XCTAssertEqual(compared.pets.map(\.id), ["rex", "luna"])
         XCTAssertEqual(compared.both, ["first-walk"])
@@ -192,21 +196,7 @@ final class EngagementCommunityTests: XCTestCase {
         let game = try value(await engagement.takeAgain(quizId: "q1"))
         XCTAssertTrue(game.isPersonality)
         XCTAssertNil(game.outcome)
-        XCTAssertEqual(try value(await engagement.answer(quizId: "q1", position: 1, choice: 2)).outcome?.title, "Главный 🐾")
-    }
-
-    private func bodyJSON(_ request: URLRequest) throws -> [String: Any] {
-        var data = request.httpBody ?? Data()
-        if data.isEmpty, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let read = stream.read(&buffer, maxLength: buffer.count)
-                if read <= 0 { break }
-                data.append(buffer, count: read)
-            }
-        }
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let last = try value(await engagement.answer(quizId: "q1", position: 1, choice: 2))
+        XCTAssertEqual(last.outcome?.title, "Главный 🐾")
     }
 }
