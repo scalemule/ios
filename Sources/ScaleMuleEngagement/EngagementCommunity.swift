@@ -229,6 +229,8 @@ public struct EngagementFriendship: Sendable, Decodable, Equatable, Identifiable
     /// The person's own pet, and the other.
     public let entityId: String
     public let friendId: String
+    /// The other pet's name: told to who was asked, and to who asked once everyone agreed.
+    public let friendName: String?
     public let state: State
     /// This side asked; otherwise it was asked.
     public let askedByUs: Bool
@@ -241,6 +243,7 @@ public struct EngagementFriendship: Sendable, Decodable, Equatable, Identifiable
         case id, state, agreed, needed
         case entityId = "entity_id"
         case friendId = "friend_id"
+        case friendName = "friend_name"
         case askedByUs = "asked_by_us"
         case agreedByMe = "agreed_by_me"
     }
@@ -255,12 +258,13 @@ public struct EngagementComparison: Sendable, Decodable, Equatable {
         }
 
         public let entityId: String
+        public let name: String?
         public let stamps: [EngagementRecap.Stamp]
         public let done: [Done]
         public var id: String { entityId }
 
         private enum CodingKeys: String, CodingKey {
-            case stamps, done
+            case stamps, done, name
             case entityId = "entity_id"
         }
     }
