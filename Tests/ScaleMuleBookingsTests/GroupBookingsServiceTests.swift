@@ -83,11 +83,13 @@ final class GroupBookingsServiceTests: XCTestCase {
             XCTAssertEqual(people?.first?["entity_ids"] as? [String], ["rex"])
             XCTAssertEqual(people?.last?["came"] as? Bool, false)
             XCTAssertEqual(people?.last?["entity_ids"] as? [String], [])
-            return TestFixtures.mockResponse(statusCode: 200, json: """
-            {"group": \(Self.walkJSON()), "people": [
+            // The walk as it stands, with its people.
+            let answered = """
+            , "people": [
               {"id": "p1", "first_name": "Ana", "host": false, "pets": [{"id": "rex", "name": "Рекс"}], "came": true, "came_entity_ids": ["rex"]},
-              {"id": "p2", "first_name": "Bob", "host": false, "pets": [], "came": false, "came_entity_ids": []}]}
-            """)
+              {"id": "p2", "first_name": "Bob", "host": false, "pets": [], "came": false, "came_entity_ids": []}], "can_confirm": true
+            """
+            return TestFixtures.mockResponse(statusCode: 200, json: Self.walkJSON(you: answered))
         }
         let answer = await walks.confirm(id: "w1", attendance: [
             GroupAttendance(personId: "p1", came: true, entityIds: ["rex"]), GroupAttendance(personId: "p2", came: false, entityIds: ["mochi"]),
