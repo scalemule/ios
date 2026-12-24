@@ -130,11 +130,11 @@ for await state in await app.authStateStream() {
 }
 ```
 
-## Sign in with Ledvery (Google)
+## Sign in with Ledvery
 
-Ledvery is ScaleMule's shared account service: one account and one Google
-sign-in work in every ScaleMule app. The app never holds a Ledvery secret; the
-auth service keeps it and turns Ledvery's one-time code into a session.
+Google and Facebook use the system sign-in sheet. Use `.facebook` only after
+the client has Facebook enabled. Auth keeps the client secret and exchanges
+the one-time code for an app session. Apple uses its native sign-in button.
 
 Before it works, the app needs a Ledvery client whose redirect list contains the
 app's callback (for example `myapp://oauth/ledvery/callback`) and a `ledvery`
@@ -146,7 +146,7 @@ let callback = URL(string: "myapp://oauth/ledvery/callback")!
 switch await auth.signInWithLedvery(upstream: .google, callbackURL: callback) {
 case .success(.signedIn(let user, _)):
     // Session stored; auth state is now .authenticated(user).
-    print("Signed in as \(user.email ?? user.id)")
+    showAccount(user)
 case .success(.linkRequired(let challenge)):
     // This email already has an account in the app. Ask for its password:
     let linked = await auth.linkLedveryAccount(challengeId: challenge.challengeId, password: password)
@@ -161,6 +161,38 @@ case .failure(let error):
 The sheet shares Safari's cookies, so someone already signed in to Ledvery on
 another ScaleMule site continues in one tap. `startLedverySignIn` and
 `completeLedverySignIn` are available for apps that present the web page themselves.
+
+### Shared SwiftUI chooser
+
+Use `LedverySignInCard` from the ScaleMule package with the intersection of
+the client’s approved methods and your app’s working handlers. The existing
+`SignInButtons` screen keeps its behavior. No app gains a new permission by
+updating its dependency.
+
+```swift
+let preferences = LedverySignInPreferences(clientID: clientID)
+
+LedverySignInCard(
+    enabled: availableMethods, preferences: preferences,
+    isSigningIn: isSigningIn,
+    onContact: openCodeScreen, onSocial: openLedverySheet,
+    onAppleRequest: prepareApple, onAppleCompletion: finishApple
+)
+```
+
+Pass the tab from `onContact` to the in-app code screen. Pass the upstream
+from `onSocial` to `auth.signInWithLedvery(upstream:callbackURL:)`. Keep the
+current link challenge and native Apple nonce checks. Call
+`preferences.signedIn(using: method)` after interactive sign-in and any
+required linking succeed. Cancellation, a tap or an unconfirmed code do
+not qualify. Use `preferences.forget()` to clear hints on a shared device.
+
+When opening an accepted campaign universal link, call
+`preferences.arrival(url)` before showing the card. A clear Facebook,
+Google or Apple source promotes just that available provider. A direct
+return keeps the order and marks the last successful method. Settings
+expire after 30 days and store only method names and expiry per client.
+A new link can change the order without changing the successful method.
 
 ## Create Account with an email that already has an account
 
