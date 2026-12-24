@@ -37,7 +37,7 @@ let package = Package(
         .testTarget(name: "ScaleMuleCommerceTests", dependencies: ["ScaleMuleCommerce", "ScaleMuleCore", "ScaleMuleTestHelpers"], path: "Tests/ScaleMuleCommerceTests"),
         .target(name: "ScaleMuleCommerce", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleCommerce", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleCore", path: "Sources/ScaleMuleCore", resources: [.process("PrivacyInfo.xcprivacy")]),
-        .target(name: "ScaleMuleAuth", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleAuth"),
+        .target(name: "ScaleMuleAuth", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleAuth", resources: [.process("Ledvery.xcassets")]),
         .target(name: "ScaleMulePermissions", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMulePermissions"),
         .target(name: "ScaleMulePush", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMulePush", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleWorkspaces", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleWorkspaces"),

@@ -22,6 +22,8 @@ import AppKit
 /// Which sign-in Ledvery opens.
 public enum LedveryUpstream: String, Sendable, CaseIterable {
     case google
+    /// Requires Facebook in this app’s Ledvery policy and its registered callback.
+    case facebook
     /// Email and password through the ScaleMule consumer account.
     case email = "scalemule_consumer"
 }
@@ -90,7 +92,7 @@ extension AuthService {
     /// - Parameters:
     ///   - redirectUri: the app's callback, exactly as registered for the app's
     ///     Ledvery client (for example `firehosy://oauth/ledvery/callback`).
-    ///   - upstream: open Google or email sign-in directly. `nil` lets Ledvery
+    ///   - upstream: open Facebook, Google or email sign-in directly. `nil` lets Ledvery
     ///     reuse an existing Ledvery session or use the app's default.
     ///   - prompt: `select_account` to always offer a different account.
     public func startLedverySignIn(
@@ -274,7 +276,7 @@ extension AuthService {
     /// in one tap.
     ///
     /// - Parameters:
-    ///   - upstream: `.google` opens Google directly; `nil` lets Ledvery decide.
+    ///   - upstream: `.google` or `.facebook` opens that provider directly; `nil` lets Ledvery decide.
     ///   - callbackURL: the app's callback, registered for its Ledvery client.
     ///     A custom scheme (`myapp://…`) works everywhere; an `https` callback
     ///     needs iOS 17.4 / macOS 14.4 and an associated domain.
