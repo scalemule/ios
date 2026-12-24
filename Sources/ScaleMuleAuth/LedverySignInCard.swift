@@ -1,6 +1,5 @@
 #if os(iOS)
 import AuthenticationServices
-import ScaleMuleAuth
 import SwiftUI
 
 /// A shared chooser for the application's enabled methods. The containing screen
@@ -11,6 +10,7 @@ public struct LedverySignInCard: View {
     private let rows: [LedveryMethod]
     private let last: LedveryMethod?
     private let busy: Bool
+    private let contactIdentifier: String
     private let contact: (LedveryMethod) -> Void
     private let social: (LedveryUpstream) -> Void
     private let appleRequest: (ASAuthorizationAppleIDRequest) -> Void
@@ -20,6 +20,7 @@ public struct LedverySignInCard: View {
     /// initial tab. The social callback receives Facebook or Google for the system sheet.
     public init(
         enabled: Set<LedveryMethod>, preferences: LedverySignInPreferences,
+        lastUsed: LedveryMethod? = nil, contactIdentifier: String = "continueWithContact",
         isSigningIn: Bool = false, onContact: @escaping (LedveryMethod) -> Void,
         onSocial: @escaping (LedveryUpstream) -> Void,
         onAppleRequest: @escaping (ASAuthorizationAppleIDRequest) -> Void,
@@ -27,8 +28,14 @@ public struct LedverySignInCard: View {
     ) {
         self.enabled = enabled
         let now = Date()
-        self.rows = preferences.choices(enabled: enabled, now: now)
-        self.last = preferences.lastUsed(now: now)
+        var choices = preferences.choices(enabled: enabled, now: now)
+        if let lastUsed, enabled.contains(lastUsed), lastUsed == .email || lastUsed == .phone,
+           let index = choices.firstIndex(where: { $0 == .email || $0 == .phone }) {
+            choices[index] = lastUsed
+        }
+        self.rows = choices
+        self.last = lastUsed ?? preferences.lastUsed(now: now)
+        self.contactIdentifier = contactIdentifier
         self.busy = isSigningIn
         self.contact = onContact
         self.social = onSocial
@@ -54,6 +61,7 @@ public struct LedverySignInCard: View {
         .foregroundStyle(ink.opacity(0.82))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Secured by Ledvery")
+        .accessibilityIdentifier("poweredByLedvery")
     }
 
     public var body: some View {
@@ -106,7 +114,7 @@ public struct LedverySignInCard: View {
         case .email, .phone:
             let both = enabled.contains(.email) && enabled.contains(.phone)
             let label: LocalizedStringKey = both ? "Use phone or email" : (method == .phone ? "Use phone" : "Use email")
-            choice(label, icon: nil, identifier: "continueWithContact") { contact(method) }
+            choice(label, icon: nil, identifier: contactIdentifier) { contact(method) }
         }
     }
 

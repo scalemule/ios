@@ -17,6 +17,12 @@ public struct LedverySignInPreferences {
         prefix = "sm.ledvery.v1." + clientID + "."
     }
 
+    /// For an app with a single Ledvery client. Multi-client apps should use
+    /// the public client ID initializer instead.
+    public static var application: Self {
+        Self(clientID: Bundle.main.bundleIdentifier ?? Bundle.main.bundleURL.lastPathComponent)
+    }
+
     /// Call for a new universal link before opening the card. Ignore ambiguous links.
     public func arrival(_ url: URL, now: Date = Date()) {
         guard url.scheme?.lowercased() == "https",
