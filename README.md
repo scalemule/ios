@@ -164,7 +164,7 @@ another ScaleMule site continues in one tap. `startLedverySignIn` and
 
 ### Shared SwiftUI chooser
 
-Use `LedverySignInCard` from the ScaleMule package with the intersection of
+Use `LedverySignInCard` from `ScaleMuleAuth` or the umbrella `ScaleMule` package with the intersection of
 the client’s approved methods and your app’s working handlers. The existing
 `SignInButtons` screen keeps its behavior. No app gains a new permission by
 updating its dependency.
@@ -1353,3 +1353,11 @@ set of campaign fields for positive matches. Keep this optional integration
 separate from Firebase automatic first-open collection. In apps using both,
 initialize Firebase independently and send product analytics to ScaleMule.
 Review privacy disclosures and test with a real eligible device install.
+
+
+A single-client app can call `LedverySignInPreferences.application.arrival(url)` in
+its existing universal-link handler and pass `preferences: .application` to the card.
+Apps with an existing verified login history may supply `lastUsed` and preserve
+their UI test identifier with `contactIdentifier`. The contact action receives
+the matching enabled method. Only include Facebook after checking registration,
+the callback and the application's ability to finish a Facebook system sheet.
