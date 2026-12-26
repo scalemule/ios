@@ -112,6 +112,27 @@ public final class TapCactus: @unchecked Sendable {
         return parts.url ?? ad.link
     }
 
+    /// Counts a tap whose link is not opened, because the App Store's sheet was. It asks for the link as the phone's
+    /// browser would when an app opens it, up to the advertiser's page, which is not asked for.
+    func tapped(_ address: URL) async {
+        for wait in retries {
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            var request = URLRequest(url: address)
+            for (name, value) in ["Mode": "navigate", "Dest": "document", "Site": "none", "User": "?1"] { request.setValue(value, forHTTPHeaderField: "Sec-Fetch-" + name) }
+            guard let (_, response) = try? await session.data(for: request, delegate: OneStep(site: base)), let status = (response as? HTTPURLResponse)?.statusCode else { continue }
+            if status != 429, status < 500 { return }
+        }
+    }
+
+    /// Follows the link from TapCactus to the counter, and stops where that leads. A link that is not counted leads to the App Store at once.
+    private final class OneStep: NSObject, URLSessionTaskDelegate {
+        let site: URL
+        init(site: URL) { self.site = site }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
+            response.url?.host == site.host && request.url?.host?.hasSuffix("apple.com") == false ? request : nil
+        }
+    }
+
     /// The bytes of a picture, over the same session as the rest: nothing is written to the phone.
     func picture(_ url: URL) async -> Data? {
         guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 10_000_000 else { return nil }

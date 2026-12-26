@@ -24,6 +24,18 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
         let aDay: Int
     }
 
+    /// What Apple asks for with an ad for another app, signed by TapCactus. It says which ad it was, and nothing of the person.
+    struct Store: Sendable, Equatable {
+        let version: String
+        let network: String
+        let source: Int
+        let item: Int64
+        let from: Int64
+        let nonce: UUID
+        let at: Int64
+        let signature: String
+    }
+
     /// Names this ad on this screen, once.
     public let id: UUID
     /// The ad space it was chosen for, as you named it in TapCactus.
@@ -43,6 +55,8 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
     /// Where a tap leads, through TapCactus, so that it is counted once.
     let link: URL
     let limit: Limit?
+    /// For an ad of another iPhone app: a tap then opens the App Store's sheet inside this one.
+    let store: Store?
     /// A test ad: shown on a test phone, never counted.
     public let isTest: Bool
 }
@@ -70,6 +84,17 @@ struct AdsAnswer: Decodable {
             let a_day: Int
         }
 
+        struct Store: Decodable {
+            let version: String
+            let network: String
+            let source: Int
+            let item: Int64
+            let from: Int64
+            let nonce: UUID
+            let at: Int64
+            let signature: String
+        }
+
         let id: UUID
         let label: String
         let advertiser: String
@@ -82,6 +107,7 @@ struct AdsAnswer: Decodable {
         let video: Video?
         let link: String
         let limit: Limit?
+        let store: Store?
     }
 
     let ads: [String: Item]
@@ -96,7 +122,9 @@ struct AdsAnswer: Decodable {
                 id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
                 text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
                 video: Self.picture(item.picture) == nil ? nil : Self.video(item.video),
-                link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil }, isTest: test ?? false
+                link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil },
+                store: item.store.map { .init(version: $0.version, network: $0.network, source: $0.source, item: $0.item, from: $0.from, nonce: $0.nonce, at: $0.at, signature: $0.signature) },
+                isTest: test ?? false
             )
         }
         return out

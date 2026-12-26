@@ -1153,6 +1153,10 @@ ScrollView {
   phone. Test ads are never counted. Leave the code out of a release: with it an app shows test ads only.
 - **What counts:** an ad is seen when half of it was on the screen for one second without a break, in the app in
   front and not under a sheet. Do not lay a bar or a button of the app over an ad: the kit cannot see that. A tap opens the advertiser's page outside the app and counts only for an ad that was shown.
+- **An ad for another iPhone app** opens the App Store's own sheet inside your app (iOS 16.1 and later). Apple can then tell
+  TapCactus, days later, that the app was installed from an ad in yours; it says nothing about the person. For that your app's
+  Info.plist lists TapCactus under `SKAdNetworkItems`: Publishers in TapCactus shows the lines to add once Apple has registered it.
+  Until then, and when the sheet cannot show the app, the ad opens its page outside the app.
 - **Video:** an ad may have a video of up to 30 seconds. The card plays it once, without sound, while at least half of it
   is in sight, with a button to pause it, and streams it only then. It does not start by itself where the person
   asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode. Then, and when
