@@ -32,7 +32,7 @@ final class TapCactusTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]
         Wire.sent = []
-        return TapCactus(app: id ?? app, testing: testing, base: URL(string: "https://ads.example.test")!, session: URLSession(configuration: config))
+        return TapCactus(app: id ?? app, testing: testing, base: URL(string: "https://ads.example.test")!, session: URLSession(configuration: config), retries: [0, 0.01, 0.01])
     }
 
     private func item(link: String = "https://ads.example.test/api/v1/app/go/x?app=1", headline: String = "Зима 🌵", picture: String = "https://cdn.example.test/a.jpg") -> String {
@@ -96,6 +96,23 @@ final class TapCactusTests: XCTestCase {
         XCTAssertEqual(Wire.sent.last?.0, "/api/v1/app/seen")
         XCTAssertEqual(Wire.sent.last?.1 as? [String: String], ["app": app.lowercased(), "ad": delivery, "space": "feed_card", "event": "viewed", "showing": showing.uuidString.lowercased()])
         XCTAssertEqual(ads.address(of: ad, showing: showing).absoluteString, "https://ads.example.test/api/v1/app/go/x?app=1&v=" + showing.uuidString.lowercased())
+    }
+
+    func testAReportThatDidNotArriveIsSentAgainAndARefusedOneIsNot() async throws {
+        let ads = kit()
+        let text = "{\"ads\":{\"feed_card\":\(item())}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        let ad = try XCTUnwrap(found["feed_card"])
+        for (answers, tries) in [([503, 429, 204], 3), ([503, 503, 503], 3), ([400, 204], 1), ([204], 1)] {
+            Wire.sent = []
+            Wire.answer = { _, _ in (answers[Wire.sent.count - 1], "") }
+            await ads.report(.shown, of: ad, showing: UUID())
+            XCTAssertEqual(Wire.sent.count, tries)
+        }
+        Wire.answer = { _, _ in (503, "") }
+        let thanked = await ads.complain(about: ad, because: .misleading)
+        XCTAssertFalse(thanked)
     }
 
     func testATestAdIsAskedForWithTheCodeAndNeverReported() async throws {

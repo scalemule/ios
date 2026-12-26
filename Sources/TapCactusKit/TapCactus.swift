@@ -15,7 +15,7 @@ import UIKit
 /// The kit sends TapCactus the app's id, the names of the ad spaces and of the
 /// screen, and whether an ad was shown, seen or tapped. It reads no device or
 /// advertising id, stores nothing on the phone and never needs the tracking
-/// prompt. Without a connection, or without an ad, a space takes no room.
+/// prompt. Without a connection, or without an ad, a space takes no height.
 public final class TapCactus: @unchecked Sendable {
     public static let site = URL(string: "https://ads.tapcactus.com")!
 
@@ -25,6 +25,8 @@ public final class TapCactus: @unchecked Sendable {
     private let base: URL
     private let session: URLSession
     private let testing: String?
+    /// How long to wait before each try of a report, in seconds.
+    private let retries: [Double]
 
     /// - Parameters:
     ///   - app: The app's id, as TapCactus shows it under Publishers.
@@ -36,10 +38,13 @@ public final class TapCactus: @unchecked Sendable {
         plain.httpCookieAcceptPolicy = .never
         plain.httpShouldSetCookies = false
         plain.timeoutIntervalForRequest = 10
+        // The same words from every phone, in place of the app's name, its version and the system's.
+        plain.httpAdditionalHeaders = ["User-Agent": "TapCactusKit (iPhone)"]
         self.init(app: app, testing: testing, base: Self.site, session: URLSession(configuration: plain))
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15]) {
+        self.retries = retries
         self.app = UUID(uuidString: app)
         self.testing = testing
         self.base = base
@@ -57,24 +62,29 @@ public final class TapCactus: @unchecked Sendable {
         guard let app, !spaces.isEmpty else { return [:] }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": Array(Set(spaces)).sorted(), "screen": screen, "system": await Self.system()]
         if let testing { body["test"] = testing }
-        guard let data = await send("api/v1/app/ads", body), let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
+        guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
         return answer.ads(from: base).filter { spaces.contains($0.key) }
     }
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
         guard let app, !ad.isTest else { return }
-        _ = await send("api/v1/app/seen", [
-            "app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "space": ad.space,
-            "event": event.rawValue, "showing": showing.uuidString.lowercased(),
-        ])
+        // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
+        for wait in retries {
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            let (status, _) = await send("api/v1/app/seen", [
+                "app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "space": ad.space,
+                "event": event.rawValue, "showing": showing.uuidString.lowercased(),
+            ])
+            if let status, status != 429, status < 500 { return }
+        }
     }
 
     /// Tells TapCactus that a person found something wrong with an ad.
     public func complain(about ad: TapCactusAd, because reason: Complaint) async -> Bool {
         guard let app else { return false }
         if ad.isTest { return true }
-        return await send("api/v1/app/complaint", ["app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "reason": reason.rawValue]) != nil
+        return await send("api/v1/app/complaint", ["app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "reason": reason.rawValue]).data != nil
     }
 
     public enum Complaint: String, Sendable, CaseIterable {
@@ -89,14 +99,21 @@ public final class TapCactus: @unchecked Sendable {
         return parts.url ?? ad.link
     }
 
-    private func send(_ path: String, _ body: [String: Any]) async -> Data? {
-        guard let sent = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+    /// The bytes of a picture, over the same session as the rest: nothing is written to the phone.
+    func picture(_ url: URL) async -> Data? {
+        guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 10_000_000 else { return nil }
+        return data
+    }
+
+    /// The status, when there was an answer, and its body when it was a good one.
+    private func send(_ path: String, _ body: [String: Any]) async -> (status: Int?, data: Data?) {
+        guard let sent = try? JSONSerialization.data(withJSONObject: body) else { return (400, nil) }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.httpBody = sent
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-        return data
+        guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return (nil, nil) }
+        return (http.statusCode, (200..<300).contains(http.statusCode) ? data : nil)
     }
 
     /// The kind of phone, as an ad can be meant for one: nothing finer is sent.

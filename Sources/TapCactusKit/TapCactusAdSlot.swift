@@ -2,7 +2,10 @@
 import SwiftUI
 import UIKit
 
-/// One ad space. It asks for its own ad and takes no room until there is one.
+/// One ad space. It asks for its own ad, once, and has no height until there is one.
+///
+/// A row of a `List` has a height of its own even with nothing in it. There, ask with
+/// `TapCactus.ads(for:screen:)` and make the row only when there is an ad.
 ///
 /// For several spaces on one screen, call `TapCactus.ads(for:screen:)` once
 /// and draw each with `TapCactusAdCard`.
@@ -11,6 +14,10 @@ public struct TapCactusAdSlot: View {
     private let screen: String
     private let ads: TapCactus
     @State private var ad: TapCactusAd?
+    /// The space the ad was got for. It stays when the ad is hidden, so that no other takes its place.
+    @State private var got: String?
+
+    private var key: String { space + "\u{0}" + screen }
 
     public init(_ space: String, screen: String, from ads: TapCactus) {
         self.space = space
@@ -24,19 +31,24 @@ public struct TapCactusAdSlot: View {
             Color.clear.frame(height: 0)
             if let ad { TapCactusAdCard(ad, from: ads) { self.ad = nil } }
         }
-        .task(id: space + "\u{0}" + screen) { ad = await ads.ads(for: [space], screen: screen)[space] }
+        // It starts again each time the space comes back into sight.
+        .task(id: key) {
+            guard got != key else { return }
+            ad = nil
+            guard let found = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled else { return }
+            (ad, got) = (found, key)
+        }
     }
 }
 
 /// An ad drawn as a card: its label, the advertiser, a picture, words and a button.
+///
+/// Keep it in full sight: nothing of the app may lie over it. An ad under a
+/// bar or a button of the app is counted as if it could be seen.
 public struct TapCactusAdCard: View {
     private let ad: TapCactusAd
     private let ads: TapCactus
     private let hide: () -> Void
-    /// This showing of the ad. A card drawn anew for another ad has another.
-    @State private var showing = UUID()
-    @State private var complained = false
-    @Environment(\.openURL) private var openURL
 
     /// - Parameter hide: Called when the person chooses "Hide this ad". Take the card away.
     public init(_ ad: TapCactusAd, from ads: TapCactus, hide: @escaping () -> Void) {
@@ -45,7 +57,21 @@ public struct TapCactusAdCard: View {
         self.hide = hide
     }
 
-    public var body: some View {
+    /// Another ad is another card: its own showing, and nobody has reported it yet.
+    public var body: some View { Card(ad: ad, ads: ads, hide: hide).id(ad.id) }
+}
+
+private struct Card: View {
+    let ad: TapCactusAd
+    let ads: TapCactus
+    let hide: () -> Void
+    @State private var showing = UUID()
+    @State private var complaint: Said?
+    @Environment(\.openURL) private var openURL
+
+    private enum Said { case sent, failed }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(ad.label)
@@ -70,13 +96,12 @@ public struct TapCactusAdCard: View {
             let showing = showing
             Task { await ads.report(event, of: ad, showing: showing) }
         })
-        .id(ad.id)
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let picture = ad.picture {
-                AsyncImage(url: picture.url) { $0.resizable().scaledToFill() } placeholder: { Color(uiColor: .tertiarySystemFill) }
+                Picture(url: picture.url, ads: ads)
                     .aspectRatio(CGFloat(picture.width) / CGFloat(picture.height), contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
@@ -96,24 +121,43 @@ public struct TapCactusAdCard: View {
             Section(ad.about.isEmpty ? "Ad by \(ad.advertiser), through TapCactus" : ad.about) {
                 Button("Hide this ad", action: hide)
             }
-            if complained {
+            if complaint == .sent {
                 Text("Thank you. We will look at it.")
             } else {
+                if complaint == .failed { Text("Your report was not sent. Please try again.") }
                 Menu("Report this ad") {
                     ForEach([(TapCactus.Complaint.inappropriate, "It is offensive"), (.misleading, "It is misleading"), (.broken, "It does not work"), (.tooOften, "I see it too often")], id: \.0) { reason, words in
-                        Button(words) { Task { complained = await ads.complain(about: ad, because: reason) } }
+                        Button(words) { Task { complaint = await ads.complain(about: ad, because: reason) ? .sent : .failed } }
                     }
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.footnote).frame(width: 44, height: 28).contentShape(Rectangle())
+            Image(systemName: "ellipsis").font(.footnote).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .foregroundStyle(.secondary)
+        // As large as a finger, without a taller first line.
+        .padding(.vertical, -9)
         .accessibilityLabel("About this ad")
     }
 
     private var spoken: String {
         [ad.label, ad.advertiser, ad.headline, ad.text, ad.button].filter { !$0.isEmpty }.joined(separator: ". ")
+    }
+}
+
+/// A picture of an ad. The system's own view for this keeps its pictures on the phone; this one does not.
+private struct Picture: View {
+    let url: URL
+    let ads: TapCactus
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color(uiColor: .tertiarySystemFill)
+            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .task(id: url) {
+                guard image == nil, let data = await ads.picture(url) else { return }
+                image = await UIImage(data: data)?.byPreparingForDisplay()
+            }
     }
 }
 
