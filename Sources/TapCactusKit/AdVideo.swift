@@ -6,14 +6,15 @@ import UIKit
 /// The video of an ad. It plays once, without sound, while at least half of
 /// it is in sight, and stops when it is not. Where the person asked for less
 /// motion, or for no videos that start by themselves, it waits to be started.
+/// One that cannot be played is the ad's picture and nothing more.
 struct AdVideo: View {
     let video: TapCactusAd.Video
-    let picture: TapCactusAd.Picture?
+    let picture: TapCactusAd.Picture
     let ads: TapCactus
     @State private var wanted = AdVideo.mayStart
     @State private var state = Playback.waiting
 
-    enum Playback { case waiting, playing, ended }
+    enum Playback { case waiting, playing, ended, failed }
 
     /// Nothing moves by itself for a person who does not want it.
     @MainActor static var mayStart: Bool { !UIAccessibility.isReduceMotionEnabled && UIAccessibility.isVideoAutoplayEnabled }
@@ -24,27 +25,31 @@ struct AdVideo: View {
     var body: some View {
         ZStack {
             Color(uiColor: .tertiarySystemFill)
-            PlayerSurface(url: video.url, wanted: wanted) { state = $0; if $0 == .ended { wanted = false } }
-            if state != .playing, let picture { Picture(url: picture.url, ads: ads) }
+            PlayerSurface(url: video.url, wanted: wanted) { state = $0; if $0 == .ended || $0 == .failed { wanted = false } }
+            if state != .playing { Picture(url: picture.url, ads: ads) }
         }
         .aspectRatio(Self.shape(video), contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
         .accessibilityHidden(true)
         .overlay(alignment: .bottomTrailing) {
-            Button { wanted.toggle() } label: {
-                Image(systemName: wanted ? "pause.fill" : state == .ended ? "arrow.counterclockwise" : "play.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(.black.opacity(0.6), in: Circle())
-                    // As large as a finger.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(wanted ? "Pause the ad’s video" : state == .ended ? "Play the ad’s video again" : "Play the ad’s video")
+            if state != .failed { control }
         }
+    }
+
+    private var control: some View {
+        Button { wanted.toggle() } label: {
+            Image(systemName: wanted ? "pause.fill" : state == .ended ? "arrow.counterclockwise" : "play.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(.black.opacity(0.6), in: Circle())
+                // As large as a finger.
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(wanted ? "Pause the ad’s video" : state == .ended ? "Play the ad’s video again" : "Play the ad’s video")
     }
 }
 
@@ -99,6 +104,8 @@ final class PlayerView: SightView {
     static func plays(wanted: Bool, share: Double) -> Bool { wanted && share >= 0.5 }
 
     private func look() {
+        if told == .failed { return }
+        if player?.currentItem?.status == .failed { return tell(.failed) }
         guard Self.plays(wanted: wanted, share: onScreen()) else {
             player?.pause()
             return

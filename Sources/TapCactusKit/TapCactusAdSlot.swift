@@ -102,9 +102,9 @@ private struct Card: View {
                 Spacer(minLength: 0)
                 menu
             }
-            if let video = ad.video {
+            if let video = ad.video, let picture = ad.picture {
                 // Outside the link, so that its own button can be pressed. A tap on the rest of it opens the link too.
-                AdVideo(video: video, picture: ad.picture, ads: ads)
+                AdVideo(video: video, picture: picture, ads: ads)
                     .onTapGesture { open() }
             }
             Button(action: open) { content }

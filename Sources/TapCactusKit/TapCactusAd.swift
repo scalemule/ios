@@ -38,7 +38,7 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
     public let about: String
     public let picture: Picture?
     public let logo: Picture?
-    /// Its video, when it has one. The picture then stands in for it: before it starts, and when moving pictures are off.
+    /// Its video, when it has one, and never without a picture, which stands in for it: before it starts, and when moving pictures are off.
     public let video: Video?
     /// Where a tap leads, through TapCactus, so that it is counted once.
     let link: URL
@@ -95,7 +95,7 @@ struct AdsAnswer: Decodable {
             out[space] = TapCactusAd(
                 id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
                 text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
-                video: Self.video(item.video),
+                video: Self.picture(item.picture) == nil ? nil : Self.video(item.video),
                 link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil }, isTest: test ?? false
             )
         }

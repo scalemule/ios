@@ -1155,8 +1155,8 @@ ScrollView {
   front and not under a sheet. Do not lay a bar or a button of the app over an ad: the kit cannot see that. A tap opens the advertiser's page outside the app and counts only for an ad that was shown.
 - **Video:** an ad may have a video of up to 30 seconds. The card plays it once, without sound, while at least half of it
   is in sight, with a button to pause it, and streams it only then. It does not start by itself where the person
-  asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode; its picture
-  shows instead. So that it does not stop the person's music, the kit sets the audio session to `.ambient` when the
+  asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode. Then, and when
+  it cannot be played, the ad's picture shows instead; an ad with a video always has one. So that it does not stop the person's music, the kit sets the audio session to `.ambient` when the
   app has left it at the system's own `.soloAmbient`.
 - **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, but only `TapCactusAdCard` reports views
   and opens the counted link. Always show the label.
