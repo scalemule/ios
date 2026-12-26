@@ -1,0 +1,82 @@
+import Foundation
+
+/// One ad, reviewed by TapCactus, for one ad space of an app. It holds words,
+/// pictures and a link: nothing in it runs.
+public struct TapCactusAd: Sendable, Identifiable, Equatable {
+    public struct Picture: Sendable, Equatable {
+        public let url: URL
+        public let width: Int
+        public let height: Int
+        public let description: String
+    }
+
+    /// Names this ad on this screen, once.
+    public let id: UUID
+    /// The ad space it was chosen for, as you named it in TapCactus.
+    public let space: String
+    /// "Advertisement" or "Sponsored". Always shown.
+    public let label: String
+    public let advertiser: String
+    public let headline: String
+    public let text: String
+    public let button: String
+    /// What the advertiser says of itself, such as that it owns the app. May be empty.
+    public let about: String
+    public let picture: Picture?
+    public let logo: Picture?
+    /// Where a tap leads, through TapCactus, so that it is counted once.
+    let link: URL
+    /// A test ad: shown on a test phone, never counted.
+    public let isTest: Bool
+}
+
+/// The answer of TapCactus. Anything that is not as it should be is left out:
+/// an app never shows half an ad.
+struct AdsAnswer: Decodable {
+    struct Item: Decodable {
+        struct Picture: Decodable {
+            let url: String
+            let width: Int
+            let height: Int
+            let description: String?
+        }
+
+        let id: UUID
+        let label: String
+        let advertiser: String
+        let headline: String
+        let text: String?
+        let button: String?
+        let about: String?
+        let picture: Picture?
+        let logo: Picture?
+        let link: String
+    }
+
+    let ads: [String: Item]
+    let test: Bool?
+
+    func ads(from site: URL) -> [String: TapCactusAd] {
+        var out: [String: TapCactusAd] = [:]
+        for (space, item) in ads {
+            guard !item.label.isEmpty, !item.advertiser.isEmpty, !item.headline.isEmpty,
+                  let link = Self.secure(item.link), link.host == site.host, link.port == site.port else { continue }
+            out[space] = TapCactusAd(
+                id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
+                text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
+                link: link, isTest: test ?? false
+            )
+        }
+        return out
+    }
+
+    private static func picture(_ sent: Item.Picture?) -> TapCactusAd.Picture? {
+        guard let sent, let url = secure(sent.url), (1...10_000).contains(sent.width), (1...10_000).contains(sent.height) else { return nil }
+        return .init(url: url, width: sent.width, height: sent.height, description: sent.description ?? "")
+    }
+
+    private static func secure(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme == "https", url.host != nil, url.user == nil else { return nil }
+        return url
+    }
+}

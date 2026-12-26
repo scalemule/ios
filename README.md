@@ -79,6 +79,7 @@ Apps pin a verified SDK revision and ship a new build to deliver SDK changes to 
 | `ScaleMuleMediaQueue` | Durable background posting: survives app restarts, resumable uploads, originals on Wi-Fi; your app publishes |
 | `ScaleMuleLocation` | Location for posts and "around me": permission and real fixes, venue/city/nearest-city/exact choices (Apple Maps), a Nearby feed model |
 | `ScaleMuleFeed` | Full-screen paging feed with cell reuse (`FeedPager`), reports the posts coming next for preloading |
+| `TapCactusKit` | TapCactus ads in an app: ad spaces in SwiftUI, views counted as on websites, test ads; stands alone |
 | `ScaleMuleCommerce` | Digital gifts, inventory, StoreKit credit packs, durable purchase/gift recovery and shared SwiftUI views |
 | `ScaleMuleSafety` | Versioned consent (Terms, Privacy, licences), reporting content, blocking people, support messages |
 | `ScaleMuleHelpDesk` | Contact Support, answered in CoralMeet: the service, the ready request form (signed in or not) and the CoralMeet attribution |
@@ -1121,6 +1122,37 @@ The SDK handles credential strategy per-endpoint automatically.
 ## License
 
 MIT
+
+## Ads in an app (TapCactusKit)
+
+`TapCactusKit` shows TapCactus ads in an app. It stands alone: it needs no ScaleMule account, API key or
+`ScaleMule.configure`, only the app's own id, which TapCactus shows under Publishers once the app is approved.
+
+```swift
+import TapCactusKit
+
+let ads = TapCactus(app: "…")
+
+List {
+    ForEach(items.prefix(6)) { ItemRow($0) }
+    TapCactusAdSlot("feed_card", screen: "feed", from: ads)
+    ForEach(items.dropFirst(6)) { ItemRow($0) }
+}
+```
+
+- **A space takes no room until it has an ad**, and none without a connection.
+- **Several spaces on one screen:** call `await ads.ads(for: ["feed_card", "detail"], screen: "feed")` once and
+  draw each with `TapCactusAdCard`, so that one advertiser is not shown twice.
+- **Test ads:** add your phone under Publishers, Placements, and pass its code as `testing:` in a build for that
+  phone. Test ads are never counted. Leave the code out of a release: with it an app shows test ads only.
+- **What counts:** an ad is seen when half of it was on the screen for one second without a break, in the app in
+  front and not under a sheet. A tap opens the advertiser's page outside the app and counts only for an ad that was shown.
+- **Your own drawing:** `TapCactusAd` holds the words, pictures and label, but only `TapCactusAdCard` reports views
+  and opens the counted link. Always show the label.
+- **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
+  to the ad. No advertising id, device id, cookie or account; nothing is stored on the phone, and no tracking
+  permission is needed. Its privacy manifest declares Advertising Data, not linked and not used for tracking: say
+  the same in the App Store privacy answers.
 
 ## Digital gifting with StoreKit
 

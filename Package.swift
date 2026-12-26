@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [
         .library(name: "ScaleMuleCommerce", targets: ["ScaleMuleCommerce"]),
+        .library(name: "TapCactusKit", targets: ["TapCactusKit"]),
         .library(name: "ScaleMuleCore", targets: ["ScaleMuleCore"]),
         .library(name: "ScaleMuleAuth", targets: ["ScaleMuleAuth"]),
         .library(name: "ScaleMulePermissions", targets: ["ScaleMulePermissions"]),
@@ -64,6 +65,8 @@ let package = Package(
         .target(name: "ScaleMuleLeaderboard", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleLeaderboard", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleContests", dependencies: ["ScaleMuleCore", "ScaleMuleStorage"], path: "Sources/ScaleMuleContests"),
         .target(name: "ScaleMuleEngagement", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleEngagement"),
+        .target(name: "TapCactusKit", path: "Sources/TapCactusKit", resources: [.process("PrivacyInfo.xcprivacy")]),
+        .testTarget(name: "TapCactusKitTests", dependencies: ["TapCactusKit"], path: "Tests/TapCactusKitTests"),
         .target(name: "ScaleMule", dependencies: ["ScaleMuleCommerce", "ScaleMuleContests", "ScaleMuleEngagement", "ScaleMuleRealtime", "ScaleMuleChat", "ScaleMuleConnections", "ScaleMuleCommunityMaps", "ScaleMuleLeaderboard", "ScaleMuleCore", "ScaleMuleAuth", "ScaleMulePermissions", "ScaleMuleWorkspaces", "ScaleMuleEntities", "ScaleMuleSocial", "ScaleMuleStorage", "ScaleMulePhotos", "ScaleMuleVideos", "ScaleMuleCapture", "ScaleMuleMediaEditing", "ScaleMuleMediaQueue", "ScaleMuleLocation", "ScaleMuleFeed", "ScaleMuleSafety", "ScaleMuleHelpDesk", "ScaleMuleProfiles", "ScaleMuleMediaPosts", "ScaleMulePush"], path: "Sources/ScaleMule"),
         .testTarget(name: "ScaleMuleSocialScreensTests", dependencies: ["ScaleMule", "ScaleMuleTestHelpers"]),
         .testTarget(name: "ScaleMulePushTests", dependencies: ["ScaleMulePush", "ScaleMuleCore", "ScaleMuleTestHelpers"], path: "Tests/ScaleMulePushTests"),
