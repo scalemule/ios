@@ -131,11 +131,11 @@ private struct Card: View {
 
     private func open() {
         let address = ads.address(of: ad, showing: showing)
-        if let store = ad.store, StoreSheet.show(store, above: place, failed: { openURL(address) }) {
-            // The link is not opened, so the tap is said to where it leads.
-            Task { await ads.tapped(address) }
-        } else {
-            openURL(address)
+        switch ad.store.map({ StoreSheet.show($0, above: place, failed: { openURL(address) }) }) ?? .unavailable {
+        // The link is not opened, so the tap is said to where it leads.
+        case .opened: Task { await ads.tapped(address) }
+        case .alreadyOpen: break
+        case .unavailable: openURL(address)
         }
     }
 

@@ -124,12 +124,12 @@ public final class TapCactus: @unchecked Sendable {
         }
     }
 
-    /// Follows the link from TapCactus to the counter, and stops where that leads.
+    /// Follows the link from TapCactus to the counter, and stops where that leads. A link that is not counted leads to the App Store at once.
     private final class OneStep: NSObject, URLSessionTaskDelegate {
         let site: URL
         init(site: URL) { self.site = site }
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
-            response.url?.host == site.host ? request : nil
+            response.url?.host == site.host && request.url?.host?.hasSuffix("apple.com") == false ? request : nil
         }
     }
 
