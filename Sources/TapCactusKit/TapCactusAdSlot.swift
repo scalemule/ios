@@ -80,6 +80,7 @@ private struct Card: View {
     @State private var showing = UUID()
     @State private var complaint: Said?
     @State private var began = false
+    @State private var place = Place()
     @Environment(\.openURL) private var openURL
 
     private enum Said { case sent, failed }
@@ -110,13 +111,13 @@ private struct Card: View {
             Button(action: open) { content }
                 .buttonStyle(.plain)
                 .accessibilityLabel(spoken)
-                .accessibilityHint("Opens outside this app")
+                .accessibilityHint(ad.store == nil ? "Opens outside this app" : "Opens the App Store")
                 .accessibilityAddTraits(.isLink)
         }
         .padding(14)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(uiColor: .separator)))
-        .background(Watcher(key: ad.id) { event in
+        .background(Watcher(key: ad.id, place: place) { event in
             if event == .shown, ads.isEnough(of: ad) { return enough() }
             let showing = showing
             Task { await ads.report(event, of: ad, showing: showing) }
@@ -128,7 +129,15 @@ private struct Card: View {
         }
     }
 
-    private func open() { openURL(ads.address(of: ad, showing: showing)) }
+    private func open() {
+        let address = ads.address(of: ad, showing: showing)
+        if let store = ad.store, StoreSheet.show(store, above: place, failed: { openURL(address) }) {
+            // The link is not opened, so the tap is said to where it leads.
+            Task { await ads.tapped(address) }
+        } else {
+            openURL(address)
+        }
+    }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -197,9 +206,14 @@ struct Picture: View {
 /// Looks, a few times a second, how much of the card is on the screen.
 private struct Watcher: UIViewRepresentable {
     let key: UUID
+    let place: Place
     let report: (TapCactus.Event) -> Void
 
-    func makeUIView(context: Context) -> WatchingView { WatchingView(report: report) }
+    func makeUIView(context: Context) -> WatchingView {
+        let view = WatchingView(report: report)
+        place.view = view
+        return view
+    }
     func updateUIView(_ view: WatchingView, context: Context) { view.report = report }
     static func dismantleUIView(_ view: WatchingView, coordinator: ()) { view.stop() }
 }
@@ -281,7 +295,7 @@ final class WatchingView: SightView {
     }
 }
 
-private extension UIViewController {
+extension UIViewController {
     var topmost: UIViewController { presentedViewController.map { $0.isBeingDismissed ? self : $0.topmost } ?? self }
 
     /// Whether `top` was presented over this controller, or over one that holds it.

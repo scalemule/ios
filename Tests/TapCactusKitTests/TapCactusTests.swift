@@ -1,3 +1,6 @@
+#if os(iOS)
+import StoreKit
+#endif
 import XCTest
 @testable import TapCactusKit
 
@@ -57,6 +60,40 @@ final class TapCactusTests: XCTestCase {
         XCTAssertEqual(Wire.sent[0].1["spaces"] as? [String], ["detail", "feed_card"])
         XCTAssertEqual(Wire.sent[0].1["app"] as? String, app.lowercased())
         XCTAssertTrue(["iphone", "ipad", "other"].contains(Wire.sent[0].1["system"] as? String))
+    }
+
+    func testAnAdForAnotherAppCarriesWhatApplesSheetTakes() async throws {
+        let ads = kit()
+        let nonce = "01a2b500-0000-4000-8000-0000000000cc"
+        let store = "\"store\":{\"version\":\"4.0\",\"network\":\"tapcactus1.skadnetwork\",\"source\":1042,\"item\":6839501145,\"from\":525463029,\"nonce\":\"\(nonce)\",\"at\":1766760000000,\"signature\":\"MEUC\"},\"later\":"
+        let text = "{\"ads\":{\"feed_card\":\(item().replacingOccurrences(of: "\"later\":", with: store)),\"detail\":\(item())}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card", "detail"], screen: "feed")
+        XCTAssertNil(found["detail"]?.store)
+        let sent = try XCTUnwrap(found["feed_card"]?.store)
+        XCTAssertEqual([sent.item, sent.from, Int64(sent.source), sent.at], [6839501145, 525463029, 1042, 1766760000000])
+        #if os(iOS)
+        guard #available(iOS 16.1, *) else { return }
+        let parameters = sent.parameters
+        XCTAssertEqual(parameters.count, 8)
+        XCTAssertEqual(parameters[SKStoreProductParameterITunesItemIdentifier] as? NSNumber, 6839501145)
+        XCTAssertEqual(parameters[SKStoreProductParameterAdNetworkSourceIdentifier] as? NSNumber, 1042)
+        XCTAssertEqual((parameters[SKStoreProductParameterAdNetworkNonce] as? NSUUID)?.uuidString.lowercased(), nonce)
+        XCTAssertEqual(parameters[SKStoreProductParameterAdNetworkAttributionSignature] as? String, "MEUC")
+        #endif
+    }
+
+    func testATapThatOpensTheSheetIsSaidAsABrowserWouldAndSaidAgainWhenItDidNotArrive() async throws {
+        let ads = kit()
+        let address = try XCTUnwrap(URL(string: "https://ads.example.test/api/v1/app/go/x?app=1&v=2"))
+        nonisolated(unsafe) var heads: [[String: String]] = []
+        Wire.answer = { request, _ in
+            heads.append(request.allHTTPHeaderFields ?? [:])
+            return (heads.count == 1 ? 503 : 200, "")
+        }
+        await ads.tapped(address)
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/go/x", "/api/v1/app/go/x"])
+        XCTAssertEqual(["Mode", "Dest", "Site", "User"].map { heads[1]["Sec-Fetch-" + $0] }, ["navigate", "document", "none", "?1"])
     }
 
     func testAnAdWithALimitIsLeftOutOnceThePersonHasSeenItEnoughToday() async throws {
