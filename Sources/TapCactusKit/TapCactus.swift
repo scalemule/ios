@@ -16,7 +16,7 @@ import UIKit
 /// screen, and whether an ad was shown, seen or tapped. It reads no device or
 /// advertising id and never needs the tracking prompt. An ad may be limited to
 /// so many times a day for one person: the phone keeps that count for the day,
-/// and asks for other ads once it is reached. Without a connection, or without an ad, a space takes no height.
+/// and the space stays empty once it is reached. Without a connection, or without an ad, a space takes no height.
 public final class TapCactus: @unchecked Sendable {
     public static let site = URL(string: "https://ads.tapcactus.com")!
 
@@ -69,6 +69,13 @@ public final class TapCactus: @unchecked Sendable {
         if !enough.isEmpty { body["seen_enough"] = enough }
         guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
         return answer.ads(from: base).filter { spaces.contains($0.key) }
+    }
+
+    /// Whether this person has seen the ad as often as they may today. Asked
+    /// again just before an ad is drawn: another screen may have shown it since it was got.
+    func isEnough(of ad: TapCactusAd) -> Bool {
+        guard let limit = ad.limit, !ad.isTest else { return false }
+        return seen.enough().contains(limit.ad)
     }
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.

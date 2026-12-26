@@ -72,9 +72,12 @@ final class TapCactusTests: XCTestCase {
             let found = await ads.ads(for: ["feed_card"], screen: "feed")
             let ad = try XCTUnwrap(found["feed_card"])
             XCTAssertNil(Wire.sent.last?.1["seen_enough"], "before showing \(turn)")
+            XCTAssertFalse(ads.isEnough(of: ad))
             let showing = UUID()
             await ads.report(.shown, of: ad, showing: showing)
             await ads.report(.viewed, of: ad, showing: showing)
+            // An ad another screen got earlier is not drawn any more either.
+            XCTAssertEqual(ads.isEnough(of: ad), turn == 2)
         }
         _ = await ads.ads(for: ["feed_card"], screen: "feed")
         XCTAssertEqual(Wire.sent.last?.1["seen_enough"] as? [String], [name])

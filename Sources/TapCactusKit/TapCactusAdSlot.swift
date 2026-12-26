@@ -33,7 +33,8 @@ public struct TapCactusAdSlot: View {
         }
         // It starts again each time the space comes back into sight.
         .task(id: key) {
-            guard got != key else { return }
+            // An ad with a limit is asked for again: the day, or the count, may have moved on.
+            guard got != key || ad?.limit != nil else { return }
             ad = nil
             guard let found = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled else { return }
             (ad, got) = (found, key)
@@ -67,6 +68,7 @@ private struct Card: View {
     let hide: () -> Void
     @State private var showing = UUID()
     @State private var complaint: Said?
+    @State private var began = false
     @Environment(\.openURL) private var openURL
 
     private enum Said { case sent, failed }
@@ -99,9 +101,15 @@ private struct Card: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(uiColor: .separator)))
         .background(Watcher(key: ad.id) { event in
+            if event == .shown, ads.isEnough(of: ad) { return hide() }
             let showing = showing
             Task { await ads.report(event, of: ad, showing: showing) }
         })
+        .onAppear {
+            guard !began else { return }
+            began = true
+            if ads.isEnough(of: ad) { hide() }
+        }
     }
 
     private var content: some View {
