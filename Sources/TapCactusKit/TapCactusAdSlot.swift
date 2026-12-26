@@ -29,15 +29,20 @@ public struct TapCactusAdSlot: View {
         // Never nothing at all: a view that draws nothing is never told that it appeared.
         ZStack {
             Color.clear.frame(height: 0)
-            if let ad { TapCactusAdCard(ad, from: ads) { self.ad = nil } }
+            if let ad {
+                // At its limit the space is free again and asks when it next comes into sight; hidden by the person, it stays empty.
+                TapCactusAdCard(ad, from: ads, hide: { self.ad = nil }, enough: { (self.ad, got) = (nil, nil) })
+            }
         }
         // It starts again each time the space comes back into sight.
         .task(id: key) {
             // An ad with a limit is asked for again: the day, or the count, may have moved on.
             guard got != key || ad?.limit != nil else { return }
-            ad = nil
-            guard let found = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled else { return }
-            (ad, got) = (found, key)
+            // The ad of another space goes at once. One with a limit stays until the answer is here.
+            if got != key { ad = nil }
+            let found = await ads.ads(for: [space], screen: screen)[space]
+            guard !Task.isCancelled else { return }
+            (ad, got) = (found, found == nil ? nil : key)
         }
     }
 }
@@ -50,22 +55,28 @@ public struct TapCactusAdCard: View {
     private let ad: TapCactusAd
     private let ads: TapCactus
     private let hide: () -> Void
+    private let enough: () -> Void
 
-    /// - Parameter hide: Called when the person chooses "Hide this ad". Take the card away.
-    public init(_ ad: TapCactusAd, from ads: TapCactus, hide: @escaping () -> Void) {
+    /// - Parameters:
+    ///   - hide: Called when the person chooses "Hide this ad". Take the card away.
+    ///   - enough: Called instead of drawing an ad that this person has seen as often as they may today. Take
+    ///     the card away; the person did not ask for it, so another ad may be asked for later. Left out, `hide` is called.
+    public init(_ ad: TapCactusAd, from ads: TapCactus, hide: @escaping () -> Void, enough: (() -> Void)? = nil) {
         self.ad = ad
         self.ads = ads
         self.hide = hide
+        self.enough = enough ?? hide
     }
 
     /// Another ad is another card: its own showing, and nobody has reported it yet.
-    public var body: some View { Card(ad: ad, ads: ads, hide: hide).id(ad.id) }
+    public var body: some View { Card(ad: ad, ads: ads, hide: hide, enough: enough).id(ad.id) }
 }
 
 private struct Card: View {
     let ad: TapCactusAd
     let ads: TapCactus
     let hide: () -> Void
+    let enough: () -> Void
     @State private var showing = UUID()
     @State private var complaint: Said?
     @State private var began = false
@@ -101,14 +112,14 @@ private struct Card: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(uiColor: .separator)))
         .background(Watcher(key: ad.id) { event in
-            if event == .shown, ads.isEnough(of: ad) { return hide() }
+            if event == .shown, ads.isEnough(of: ad) { return enough() }
             let showing = showing
             Task { await ads.report(event, of: ad, showing: showing) }
         })
         .onAppear {
             guard !began else { return }
             began = true
-            if ads.isEnough(of: ad) { hide() }
+            if ads.isEnough(of: ad) { enough() }
         }
     }
 
