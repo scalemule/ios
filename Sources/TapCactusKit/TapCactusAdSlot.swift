@@ -79,6 +79,12 @@ private struct Card: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.6)))
+                if let logo = ad.logo {
+                    Picture(url: logo.url, ads: ads)
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .accessibilityHidden(true)
+                }
                 Text(ad.advertiser).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 menu
@@ -141,7 +147,7 @@ private struct Card: View {
     }
 
     private var spoken: String {
-        [ad.label, ad.advertiser, ad.headline, ad.text, ad.button].filter { !$0.isEmpty }.joined(separator: ". ")
+        [ad.label, ad.advertiser, ad.headline, ad.text, ad.button].filter { !$0.isEmpty }.map { $0.last.map { ".!?…".contains($0) } == true ? $0 : $0 + "." }.joined(separator: " ")
     }
 }
 
