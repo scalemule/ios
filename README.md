@@ -1143,6 +1143,7 @@ ScrollView {
 ```
 
 - **A space has no height until it has an ad**, and none without a connection. It asks once and keeps its ad.
+  Only an ad with a daily limit is asked for again when the space comes back into sight.
 - **In a `List`** every row has a height of its own, so make the row only when there is an ad:
   `.task { ad = await ads.ads(for: ["feed_card"], screen: "feed")["feed_card"] }` on the list, and
   `if let ad { TapCactusAdCard(ad, from: ads) { self.ad = nil } }` between the items.
@@ -1152,7 +1153,12 @@ ScrollView {
   phone. Test ads are never counted. Leave the code out of a release: with it an app shows test ads only.
 - **What counts:** an ad is seen when half of it was on the screen for one second without a break, in the app in
   front and not under a sheet. Do not lay a bar or a button of the app over an ad: the kit cannot see that. A tap opens the advertiser's page outside the app and counts only for an ad that was shown.
-- **Your own drawing:** `TapCactusAd` holds the words, pictures and label, but only `TapCactusAdCard` reports views
+- **Video:** an ad may have a video of up to 30 seconds. The card plays it once, without sound, while at least half of it
+  is in sight, with a button to pause it, and streams it only then. It does not start by itself where the person
+  asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode. Then, and when
+  it cannot be played, the ad's picture shows instead; an ad with a video always has one. So that it does not stop the person's music, the kit sets the audio session to `.ambient` when the
+  app has left it at the system's own `.soloAmbient`.
+- **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, but only `TapCactusAdCard` reports views
   and opens the counted link. Always show the label.
 - **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
   to the ad, and says "TapCactusKit (iPhone)" in place of the app's version and the system's. No advertising id,

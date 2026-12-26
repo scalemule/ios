@@ -91,6 +91,20 @@ final class TapCactusTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(others["feed_card"]).limit)
     }
 
+    func testAVideoComesWithItsSizeOrNotAtAll() async throws {
+        let ads = kit()
+        for (video, there) in [("{\"url\":\"https://api.example.test/v1/videos/1/playlist.m3u8\",\"seconds\":12.5,\"width\":1080,\"height\":1920}", true),
+                               ("{\"url\":\"http://api.example.test/a.m3u8\",\"seconds\":12,\"width\":1080,\"height\":1920}", false),
+                               ("{\"url\":\"https://api.example.test/a.m3u8\",\"seconds\":0,\"width\":1080,\"height\":1920}", false), ("null", false)] {
+            let text = "{\"ads\":{\"feed_card\":\(item().replacingOccurrences(of: "\"later\":", with: "\"video\":\(video),\"later\":"))}}"
+            Wire.answer = { _, _ in (200, text) }
+            let found = await ads.ads(for: ["feed_card"], screen: "feed")
+            let ad = try XCTUnwrap(found["feed_card"], "the ad itself is shown either way")
+            XCTAssertEqual(ad.video?.height, there ? 1920 : nil, video)
+            XCTAssertNotNil(ad.picture)
+        }
+    }
+
     func testNothingIsShownWhenSomethingIsWrong() async {
         let ads = kit()
         for (status, text) in [(500, "{}"), (200, "not json"), (200, "{\"ads\":{}}"),
