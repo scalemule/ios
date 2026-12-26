@@ -87,7 +87,10 @@ Apps pin a verified SDK revision and ship a new build to deliver SDK changes to 
 | `ScaleMuleCommunityMaps` | Community map guides: a guide's towns and places, a town drawn from its atlas with glowing streets (`AtlasMapView`), sharing a place at street level with photos or video |
 | `ScaleMuleLeaderboard` | Boards with daily, weekly, monthly or all-time periods: rankings, a player's own place, team standings, records, sending a score, and the name and team a player is shown with |
 | `ScaleMuleContests` | Recurring public votes people enter themselves ("Pet of the Month"): the round ranked, entering with a photo, a link to share, one vote a day, the last winner |
-| `ScaleMuleEngagement` | What a person or their pet has done and earned: stamps, a weekly streak, three picks a week, short quizzes, a collection of saved things |
+| `ScaleMuleEngagement` | What a person or their pet has done and earned: stamps, a weekly streak, three picks a week, short quizzes, a collection of saved things, challenges, sharing, pet friends, a weekly reminder, the year |
+| `ScaleMulePolls` | The app's published polls: read them, and take part |
+| `ScaleMuleBookings` | Group bookings such as dog walks: what is coming, join with pets, the host confirms who came |
+| `ScaleMuleReferrals` | A person's invitation link, and the code a new account came by |
 
 ## Quick Start
 

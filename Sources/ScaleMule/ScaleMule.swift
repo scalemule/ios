@@ -24,5 +24,8 @@
 @_exported import ScaleMuleLeaderboard
 @_exported import ScaleMuleContests
 @_exported import ScaleMuleEngagement
+@_exported import ScaleMulePolls
+@_exported import ScaleMuleBookings
+@_exported import ScaleMuleReferrals
 
 @_exported import ScaleMuleCommerce

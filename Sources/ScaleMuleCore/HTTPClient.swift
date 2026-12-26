@@ -386,6 +386,8 @@ public actor HTTPClient {
 
     // MARK: - Error Parsing
 
+    private struct BareError: Decodable { let error: BackendErrorDetail }
+
     private func parseError(data: Data, statusCode: Int) -> ApiError {
         // Try envelope-wrapped error: { "success": false, "error": { "code", "message" } }
         if let envelope = try? Self.decoder.decode(BackendEnvelope<AnyCodable>.self, from: data),
@@ -402,6 +404,14 @@ public actor HTTPClient {
                 details: details,
                 rawCode: errDetail.code,
                 field: errDetail.field
+            )
+        }
+        // Some services answer { "error": { "code", "message" } } with nothing around it.
+        if let bare = try? Self.decoder.decode(BareError.self, from: data) {
+            let code = bare.error.code.flatMap { ErrorCode(rawValue: $0) } ?? errorCodeFromStatus(statusCode)
+            return ApiError(
+                code: code, message: bare.error.message ?? "Request failed", statusCode: statusCode,
+                details: bare.error.details, rawCode: bare.error.code, field: bare.error.field
             )
         }
         // Try flat error response
