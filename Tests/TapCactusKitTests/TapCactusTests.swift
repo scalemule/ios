@@ -1,0 +1,158 @@
+import XCTest
+@testable import TapCactusKit
+
+final class Wire: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var answer: (URLRequest, [String: Any]) -> (Int, String) = { _, _ in (500, "") }
+    nonisolated(unsafe) static var sent: [(String, [String: Any])] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        var data = Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let read = stream.read(&buffer, maxLength: buffer.count), read > 0 { data.append(contentsOf: buffer.prefix(read)) }
+            stream.close()
+        }
+        let body = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        Self.sent.append((request.url!.path, body))
+        let (status, text) = Self.answer(request, body)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(text.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+final class TapCactusTests: XCTestCase {
+    private let app = "01A2B500-0000-7000-8000-000000000001"
+    private let delivery = "01a2b500-0000-7000-8000-0000000000aa"
+
+    private func kit(_ id: String? = nil, testing: String? = nil) -> TapCactus {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        return TapCactus(app: id ?? app, testing: testing, base: URL(string: "https://ads.example.test")!, session: URLSession(configuration: config), retries: [0, 0.01, 0.01])
+    }
+
+    private func item(link: String = "https://ads.example.test/api/v1/app/go/x?app=1", headline: String = "Зима 🌵", picture: String = "https://cdn.example.test/a.jpg") -> String {
+        """
+        {"id":"\(delivery)","label":"Advertisement","advertiser":"Bay Area Paw","headline":"\(headline)","text":null,"button":"See pets","about":"Made by the owner of this app.","link":"\(link)",
+         "picture":{"url":"\(picture)","width":1200,"height":630,"description":"A dog"},"later":{"field":1}}
+        """
+    }
+
+    func testAsksOnceForAScreenAndSaysNothingAboutThePhone() async {
+        let ads = kit()
+        let text = "{\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/api/v1/app/go/x?app=1", headline: "Зима 🌵", picture: "https://cdn.example.test/a.jpg"))}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card", "detail", "feed_card"], screen: "feed")
+        XCTAssertEqual(found.keys.sorted(), ["feed_card"])
+        XCTAssertEqual(found["feed_card"]?.headline, "Зима 🌵")
+        XCTAssertEqual(found["feed_card"]?.text, "")
+        XCTAssertEqual(found["feed_card"]?.about, "Made by the owner of this app.")
+        XCTAssertEqual(found["feed_card"]?.isTest, false)
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads"])
+        XCTAssertEqual(Set(Wire.sent[0].1.keys), ["app", "spaces", "screen", "system"])
+        XCTAssertEqual(Wire.sent[0].1["spaces"] as? [String], ["detail", "feed_card"])
+        XCTAssertEqual(Wire.sent[0].1["app"] as? String, app.lowercased())
+        XCTAssertTrue(["iphone", "ipad", "other"].contains(Wire.sent[0].1["system"] as? String))
+    }
+
+    func testNothingIsShownWhenSomethingIsWrong() async {
+        let ads = kit()
+        for (status, text) in [(500, "{}"), (200, "not json"), (200, "{\"ads\":{}}"),
+                               (200, "{\"ads\":{\"feed_card\":\(item(link: "https://elsewhere.test/x"))}}"),
+                               (200, "{\"ads\":{\"feed_card\":\(item(link: "javascript:alert(1)"))}}"),
+                               (200, "{\"ads\":{\"feed_card\":\(item(headline: ""))}}"),
+                               (200, "{\"ads\":{\"other\":\(item())}}")] {
+            Wire.answer = { _, _ in (status, text) }
+            let found = await ads.ads(for: ["feed_card"], screen: "feed")
+            XCTAssertTrue(found.isEmpty, text)
+        }
+        let wrong = kit("not an id")
+        let none = await wrong.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertTrue(none.isEmpty)
+        XCTAssertTrue(Wire.sent.isEmpty)
+    }
+
+    func testAPictureThatIsNotSecureIsLeftOutAndTheAdStays() async {
+        let ads = kit()
+        let text = "{\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/go", headline: "Hello", picture: "http://cdn.example.test/a.jpg"))}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertNotNil(found["feed_card"])
+        XCTAssertNil(found["feed_card"]?.picture)
+    }
+
+    func testAShowingIsReportedAndNamedInTheLinkOnce() async throws {
+        let ads = kit()
+        let text = "{\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/api/v1/app/go/x?app=1&v=old", headline: "Hello", picture: "https://cdn.example.test/a.jpg"))}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        let ad = try XCTUnwrap(found["feed_card"])
+        let showing = UUID()
+        await ads.report(.viewed, of: ad, showing: showing)
+        XCTAssertEqual(Wire.sent.last?.0, "/api/v1/app/seen")
+        XCTAssertEqual(Wire.sent.last?.1 as? [String: String], ["app": app.lowercased(), "ad": delivery, "space": "feed_card", "event": "viewed", "showing": showing.uuidString.lowercased()])
+        XCTAssertEqual(ads.address(of: ad, showing: showing).absoluteString, "https://ads.example.test/api/v1/app/go/x?app=1&v=" + showing.uuidString.lowercased())
+    }
+
+    func testAReportThatDidNotArriveIsSentAgainAndARefusedOneIsNot() async throws {
+        let ads = kit()
+        let text = "{\"ads\":{\"feed_card\":\(item())}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        let ad = try XCTUnwrap(found["feed_card"])
+        for (answers, tries) in [([503, 429, 204], 3), ([503, 503, 503], 3), ([400, 204], 1), ([204], 1)] {
+            Wire.sent = []
+            Wire.answer = { _, _ in (answers[Wire.sent.count - 1], "") }
+            await ads.report(.shown, of: ad, showing: UUID())
+            XCTAssertEqual(Wire.sent.count, tries)
+        }
+        Wire.answer = { _, _ in (503, "") }
+        let thanked = await ads.complain(about: ad, because: .misleading)
+        XCTAssertFalse(thanked)
+    }
+
+    func testATestAdIsAskedForWithTheCodeAndNeverReported() async throws {
+        let ads = kit(testing: "code")
+        let text = "{\"test\":true,\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/go", headline: "Hello", picture: "https://cdn.example.test/a.jpg"))}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        let ad = try XCTUnwrap(found["feed_card"])
+        XCTAssertTrue(ad.isTest)
+        XCTAssertEqual(Wire.sent.last?.1["test"] as? String, "code")
+        await ads.report(.shown, of: ad, showing: UUID())
+        let thanked = await ads.complain(about: ad, because: .broken)
+        XCTAssertTrue(thanked)
+        XCTAssertEqual(Wire.sent.count, 1)
+    }
+
+    func testSeenIsHalfForAWholeSecondWithoutABreak() {
+        var clock = ViewClock()
+        var at = 0.0
+        func look(_ share: Double, _ times: Int) -> Bool {
+            var seen = false
+            for _ in 0..<times { at += 0.2; seen = clock.look(share: share, at: at) || seen }
+            return seen
+        }
+        XCTAssertFalse(look(0.49, 20))
+        XCTAssertFalse(look(0.5, 5))
+        XCTAssertFalse(look(0.2, 1))
+        XCTAssertFalse(look(1, 5), "it starts again after a break")
+        at += 3
+        XCTAssertFalse(look(1, 5), "time nobody watched does not count")
+        XCTAssertTrue(look(1, 2))
+        XCTAssertFalse(look(1, 20), "once")
+    }
+
+    func testTheShareIsWhatEveryEdgeLeaves() {
+        let window = CGRect(x: 0, y: 0, width: 100, height: 200)
+        let card = CGRect(x: 0, y: 150, width: 100, height: 100)
+        XCTAssertEqual(visibleShare(of: card, through: [window]), 0.5, accuracy: 0.001)
+        XCTAssertEqual(visibleShare(of: card, through: [window, CGRect(x: 0, y: 0, width: 50, height: 200)]), 0.25, accuracy: 0.001)
+        XCTAssertEqual(visibleShare(of: card, through: [CGRect(x: 0, y: 0, width: 100, height: 100)]), 0)
+        XCTAssertEqual(visibleShare(of: .zero, through: [window]), 0)
+    }
+}
