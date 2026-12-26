@@ -14,8 +14,9 @@ import UIKit
 ///
 /// The kit sends TapCactus the app's id, the names of the ad spaces and of the
 /// screen, and whether an ad was shown, seen or tapped. It reads no device or
-/// advertising id, stores nothing on the phone and never needs the tracking
-/// prompt. Without a connection, or without an ad, a space takes no height.
+/// advertising id and never needs the tracking prompt. An ad may be limited to
+/// so many times a day for one person: the phone keeps that count for the day,
+/// and asks for other ads once it is reached. Without a connection, or without an ad, a space takes no height.
 public final class TapCactus: @unchecked Sendable {
     public static let site = URL(string: "https://ads.tapcactus.com")!
 
@@ -25,6 +26,7 @@ public final class TapCactus: @unchecked Sendable {
     private let base: URL
     private let session: URLSession
     private let testing: String?
+    private let seen: SeenToday
     /// How long to wait before each try of a report, in seconds.
     private let retries: [Double]
 
@@ -43,9 +45,10 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: app, testing: testing, base: Self.site, session: URLSession(configuration: plain))
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15]) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil) {
         self.retries = retries
         self.app = UUID(uuidString: app)
+        self.seen = seen ?? SeenToday(file: SeenToday.file(of: self.app))
         self.testing = testing
         self.base = base
         self.session = session
@@ -62,6 +65,8 @@ public final class TapCactus: @unchecked Sendable {
         guard let app, !spaces.isEmpty else { return [:] }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": Array(Set(spaces)).sorted(), "screen": screen, "system": await Self.system()]
         if let testing { body["test"] = testing }
+        let enough = seen.enough()
+        if !enough.isEmpty { body["seen_enough"] = enough }
         guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
         return answer.ads(from: base).filter { spaces.contains($0.key) }
     }
@@ -69,6 +74,7 @@ public final class TapCactus: @unchecked Sendable {
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
         guard let app, !ad.isTest else { return }
+        if event == .shown, let limit = ad.limit { seen.shown(limit) }
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
         for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }

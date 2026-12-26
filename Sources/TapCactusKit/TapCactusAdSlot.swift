@@ -107,8 +107,9 @@ private struct Card: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let picture = ad.picture {
+                // At most as tall as it is wide: a taller photo is cut, so the words stay in sight.
                 Picture(url: picture.url, ads: ads)
-                    .aspectRatio(CGFloat(picture.width) / CGFloat(picture.height), contentMode: .fit)
+                    .aspectRatio(max(1, CGFloat(picture.width) / CGFloat(picture.height)), contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
             }

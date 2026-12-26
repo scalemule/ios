@@ -10,6 +10,12 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
         public let description: String
     }
 
+    /// How many times a day one person may be shown an ad, by the ad's own name.
+    struct Limit: Sendable, Equatable {
+        let ad: String
+        let aDay: Int
+    }
+
     /// Names this ad on this screen, once.
     public let id: UUID
     /// The ad space it was chosen for, as you named it in TapCactus.
@@ -26,6 +32,7 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
     public let logo: Picture?
     /// Where a tap leads, through TapCactus, so that it is counted once.
     let link: URL
+    let limit: Limit?
     /// A test ad: shown on a test phone, never counted.
     public let isTest: Bool
 }
@@ -41,6 +48,11 @@ struct AdsAnswer: Decodable {
             let description: String?
         }
 
+        struct Limit: Decodable {
+            let ad: UUID
+            let a_day: Int
+        }
+
         let id: UUID
         let label: String
         let advertiser: String
@@ -51,6 +63,7 @@ struct AdsAnswer: Decodable {
         let picture: Picture?
         let logo: Picture?
         let link: String
+        let limit: Limit?
     }
 
     let ads: [String: Item]
@@ -64,7 +77,7 @@ struct AdsAnswer: Decodable {
             out[space] = TapCactusAd(
                 id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
                 text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
-                link: link, isTest: test ?? false
+                link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil }, isTest: test ?? false
             )
         }
         return out
