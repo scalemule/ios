@@ -5,6 +5,90 @@ import ScaleMuleTestHelpers
 @testable import ScaleMuleCommerce
 
 final class CommerceTests: XCTestCase {
+    func testAppleSubscriptionSubmitsOnlyTheSignedTransactionForTheCurrentBuyer() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/app-store/subscriptions/transactions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: String])
+            XCTAssertEqual(body, ["signed_transaction": "test-signed-transaction"])
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","original_transaction_id":"41",
+                 "current_transaction_id":"42","product_id":"news.monthly","benefit_key":"publication.full",
+                 "billing_mode":"test","provider_status":1,"auto_renews":true}
+                """#)
+        }
+        let receipt = await commerce.confirmAppleSubscription(signedTransaction: "test-signed-transaction")
+        XCTAssertEqual(receipt.data?.originalTransactionID, "41")
+        XCTAssertEqual(receipt.data?.currentTransactionID, "42")
+        XCTAssertEqual(receipt.data?.billingMode, "test")
+    }
+
+    func testBankOnboardingUsesTheSignedInCreator() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawal-methods/bank/onboarding")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["resume_only"])
+            XCTAssertEqual(body["resume_only"] as? Bool, false)
+            return TestFixtures.envelopedResponse(json: #"""
+                {"state":"setup_required","url":"https://connect.stripe.com/setup/test"}
+                """#)
+        }
+        let result = await EarningsService(client: commerce.client).startBankOnboarding()
+        XCTAssertEqual(result.data?.url?.host, "connect.stripe.com")
+    }
+
+    func testWithdrawalConfirmationUsesTheQuotedID() async throws {
+        let commerce = try await signedIn()
+        let id = try XCTUnwrap(UUID(uuidString: "019b0000-0000-7000-8000-000000000001"))
+        let operation = try XCTUnwrap(UUID(uuidString: "019b0000-0000-7000-8000-000000000002"))
+        let service = EarningsService(client: commerce.client)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawals")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: self.body(request)) as? [String: Any])
+            XCTAssertEqual(body["operation_id"] as? String, operation.uuidString)
+            XCTAssertEqual(body["amount_minor"] as? Int, 1000)
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","currency_code":"USD","amount_minor":1000,
+                 "fee_minor":0,"net_minor":1000,"state":"quoted","needs_attention":false}
+                """#)
+        }
+        let result = await service.quoteWithdrawal(amountMinor: 1000, operationID: operation)
+        let quote = try XCTUnwrap(result.data)
+        XCTAssertEqual(quote.id, id)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings/withdrawals/\(id.uuidString)/confirm")
+            return TestFixtures.envelopedResponse(json: #"""
+                {"id":"019b0000-0000-7000-8000-000000000001","currency_code":"USD","amount_minor":1000,
+                 "fee_minor":0,"net_minor":1000,"state":"queued","needs_attention":false}
+                """#)
+        }
+        let submitted = await service.confirmWithdrawal(id: quote.id)
+        XCTAssertEqual(submitted.data?.state, "queued")
+    }
+
+    func testEarningsReadsTheSignedInCreatorsBook() async throws {
+        let commerce = try await signedIn()
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/v1/money/billing/me/earnings")
+            XCTAssertNil(request.url?.query)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer buyer-session")
+            return TestFixtures.envelopedResponse(json: #"""
+                {"currency_code":"USD","billing_mode":"test","pending_minor":0,
+                 "available_minor":700,"withdrawal_minimum_minor":1000,"amount_to_minimum_minor":300}
+                """#)
+        }
+        let result = await EarningsService(client: commerce.client).summary()
+        let summary = try XCTUnwrap(result.data)
+        XCTAssertEqual(summary.availableMinor, 700)
+        XCTAssertEqual(summary.amountToMinimumMinor, 300)
+    }
+
     static let product = #"{"id":"019b0000-0000-7000-8000-000000000001","sku":"wave","display_name":"Wave","description":"A little hello","kind":"both","artwork_url":"https://example.com/wave.png","animation_url":null,"version":1,"currency_code":"COIN","unit_price_minor":10}"#
     static let gift = #"{"id":"019b0000-0000-7000-8000-000000000002","sender_id":"sender","recipient_id":"recipient","product_id":"019b0000-0000-7000-8000-000000000001","environment":"Sandbox","quantity":1,"total_minor":10,"currency_code":"COIN","status":"delivered","product_snapshot":{"display_name":"Wave","artwork_url":"https://example.com/wave.png","animation_url":null,"kind":"both"},"created_at":"2026-11-24T10:00:00Z","delivered_at":"2026-11-24T10:00:01Z"}"#
     private func signedIn() async throws -> CommerceService {
