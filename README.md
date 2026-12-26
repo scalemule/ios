@@ -1156,8 +1156,9 @@ ScrollView {
   and opens the counted link. Always show the label.
 - **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
   to the ad, and says "TapCactusKit (iPhone)" in place of the app's version and the system's. No advertising id,
-  device id, cookie or account; nothing is stored on the phone, and no tracking
-  permission is needed. Its privacy manifest declares Advertising Data, not linked and not used for tracking: say
+  device id, cookie or account, and no tracking permission is needed. For an ad limited to so many times a day for
+  one person, the kit keeps the day's count in a small file among the app's caches, and names that ad in the next
+  request so that it is left out; it says nothing about the person. Its privacy manifest declares Advertising Data, not linked and not used for tracking: say
   the same in the App Store privacy answers.
 
 ## Digital gifting with StoreKit

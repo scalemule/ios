@@ -28,11 +28,11 @@ final class TapCactusTests: XCTestCase {
     private let app = "01A2B500-0000-7000-8000-000000000001"
     private let delivery = "01a2b500-0000-7000-8000-0000000000aa"
 
-    private func kit(_ id: String? = nil, testing: String? = nil) -> TapCactus {
+    private func kit(_ id: String? = nil, testing: String? = nil, seen: SeenToday = SeenToday(file: nil)) -> TapCactus {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]
         Wire.sent = []
-        return TapCactus(app: id ?? app, testing: testing, base: URL(string: "https://ads.example.test")!, session: URLSession(configuration: config), retries: [0, 0.01, 0.01])
+        return TapCactus(app: id ?? app, testing: testing, base: URL(string: "https://ads.example.test")!, session: URLSession(configuration: config), retries: [0, 0.01, 0.01], seen: seen)
     }
 
     private func item(link: String = "https://ads.example.test/api/v1/app/go/x?app=1", headline: String = "Зима 🌵", picture: String = "https://cdn.example.test/a.jpg") -> String {
@@ -57,6 +57,38 @@ final class TapCactusTests: XCTestCase {
         XCTAssertEqual(Wire.sent[0].1["spaces"] as? [String], ["detail", "feed_card"])
         XCTAssertEqual(Wire.sent[0].1["app"] as? String, app.lowercased())
         XCTAssertTrue(["iphone", "ipad", "other"].contains(Wire.sent[0].1["system"] as? String))
+    }
+
+    func testAnAdWithALimitIsLeftOutOnceThePersonHasSeenItEnoughToday() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tapcactus-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var day = "2026-12-26"
+        let seen = SeenToday(file: file) { day }
+        let ads = kit(seen: seen)
+        let name = "01a2b500-0000-7000-8000-0000000000ff"
+        let limited = item().replacingOccurrences(of: "\"later\":", with: "\"limit\":{\"ad\":\"\(name.uppercased())\",\"a_day\":2},\"later\":")
+        Wire.answer = { request, _ in request.url!.path.hasSuffix("ads") ? (200, "{\"ads\":{\"feed_card\":\(limited)}}") : (204, "") }
+        for turn in 1...2 {
+            let found = await ads.ads(for: ["feed_card"], screen: "feed")
+            let ad = try XCTUnwrap(found["feed_card"])
+            XCTAssertNil(Wire.sent.last?.1["seen_enough"], "before showing \(turn)")
+            XCTAssertFalse(ads.isEnough(of: ad))
+            let showing = UUID()
+            await ads.report(.shown, of: ad, showing: showing)
+            await ads.report(.viewed, of: ad, showing: showing)
+            // An ad another screen got earlier is not drawn any more either.
+            XCTAssertEqual(ads.isEnough(of: ad), turn == 2)
+        }
+        _ = await ads.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertEqual(Wire.sent.last?.1["seen_enough"] as? [String], [name])
+        // Another `TapCactus` of the same app, or the app opened again, knows it too. The next day it starts over.
+        XCTAssertEqual(SeenToday(file: file) { day }.enough(), [name])
+        day = "2026-12-27"
+        XCTAssertEqual(seen.enough(), [])
+        // An ad with no limit is not counted at all.
+        Wire.answer = { [self] _, _ in (200, "{\"ads\":{\"feed_card\":\(item())}}") }
+        let others = await ads.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertNil(try XCTUnwrap(others["feed_card"]).limit)
     }
 
     func testNothingIsShownWhenSomethingIsWrong() async {
