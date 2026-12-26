@@ -10,6 +10,14 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
         public let description: String
     }
 
+    /// A short video, as an HLS playlist. `TapCactusAdCard` plays it without sound.
+    public struct Video: Sendable, Equatable {
+        public let url: URL
+        public let seconds: Double
+        public let width: Int
+        public let height: Int
+    }
+
     /// How many times a day one person may be shown an ad, by the ad's own name.
     struct Limit: Sendable, Equatable {
         let ad: String
@@ -30,6 +38,8 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
     public let about: String
     public let picture: Picture?
     public let logo: Picture?
+    /// Its video, when it has one. The picture then stands in for it: before it starts, and when moving pictures are off.
+    public let video: Video?
     /// Where a tap leads, through TapCactus, so that it is counted once.
     let link: URL
     let limit: Limit?
@@ -48,6 +58,13 @@ struct AdsAnswer: Decodable {
             let description: String?
         }
 
+        struct Video: Decodable {
+            let url: String
+            let seconds: Double
+            let width: Int
+            let height: Int
+        }
+
         struct Limit: Decodable {
             let ad: UUID
             let a_day: Int
@@ -62,6 +79,7 @@ struct AdsAnswer: Decodable {
         let about: String?
         let picture: Picture?
         let logo: Picture?
+        let video: Video?
         let link: String
         let limit: Limit?
     }
@@ -77,6 +95,7 @@ struct AdsAnswer: Decodable {
             out[space] = TapCactusAd(
                 id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
                 text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
+                video: Self.video(item.video),
                 link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil }, isTest: test ?? false
             )
         }
@@ -86,6 +105,11 @@ struct AdsAnswer: Decodable {
     private static func picture(_ sent: Item.Picture?) -> TapCactusAd.Picture? {
         guard let sent, let url = secure(sent.url), (1...10_000).contains(sent.width), (1...10_000).contains(sent.height) else { return nil }
         return .init(url: url, width: sent.width, height: sent.height, description: sent.description ?? "")
+    }
+
+    private static func video(_ sent: Item.Video?) -> TapCactusAd.Video? {
+        guard let sent, let url = secure(sent.url), (1...10_000).contains(sent.width), (1...10_000).contains(sent.height), sent.seconds > 0, sent.seconds <= 60 else { return nil }
+        return .init(url: url, seconds: sent.seconds, width: sent.width, height: sent.height)
     }
 
     private static func secure(_ text: String) -> URL? {

@@ -102,7 +102,12 @@ private struct Card: View {
                 Spacer(minLength: 0)
                 menu
             }
-            Button { openURL(ads.address(of: ad, showing: showing)) } label: { content }
+            if let video = ad.video {
+                // Outside the link, so that its own button can be pressed. A tap on the rest of it opens the link too.
+                AdVideo(video: video, picture: ad.picture, ads: ads)
+                    .onTapGesture { open() }
+            }
+            Button(action: open) { content }
                 .buttonStyle(.plain)
                 .accessibilityLabel(spoken)
                 .accessibilityHint("Opens outside this app")
@@ -123,9 +128,11 @@ private struct Card: View {
         }
     }
 
+    private func open() { openURL(ads.address(of: ad, showing: showing)) }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let picture = ad.picture {
+            if ad.video == nil, let picture = ad.picture {
                 // At most as tall as it is wide: a taller photo is cut, so the words stay in sight.
                 Picture(url: picture.url, ads: ads)
                     .aspectRatio(max(1, CGFloat(picture.width) / CGFloat(picture.height)), contentMode: .fit)
@@ -172,7 +179,7 @@ private struct Card: View {
 }
 
 /// A picture of an ad. The system's own view for this keeps its pictures on the phone; this one does not.
-private struct Picture: View {
+struct Picture: View {
     let url: URL
     let ads: TapCactus
     @State private var image: UIImage?
@@ -197,7 +204,35 @@ private struct Watcher: UIViewRepresentable {
     static func dismantleUIView(_ view: WatchingView, coordinator: ()) { view.stop() }
 }
 
-final class WatchingView: UIView {
+/// A view that knows how much of it a person can see.
+class SightView: UIView {
+    /// The part of it that can be seen: inside the window and inside
+    /// every view that cuts off what is in it. Nothing while the app is not in front.
+    func onScreen() -> Double {
+        guard let window, window.windowScene?.activationState == .foregroundActive, window.bounds.width > 0 else { return 0 }
+        var clips = [window.bounds]
+        var view: UIView? = self
+        while let current = view, current !== window {
+            if current.isHidden || current.alpha < 0.01 { return 0 }
+            if current !== self, current.clipsToBounds { clips.append(current.convert(current.bounds, to: window)) }
+            view = current.superview
+        }
+        // A sheet or a full screen above this one covers it.
+        if let top = window.rootViewController?.topmost, let own = owner, own.isBelow(top) { return 0 }
+        return visibleShare(of: convert(bounds, to: window), through: clips)
+    }
+
+    private var owner: UIViewController? {
+        var next: UIResponder? = self
+        while let current = next {
+            if let controller = current as? UIViewController { return controller }
+            next = current.next
+        }
+        return nil
+    }
+}
+
+final class WatchingView: SightView {
     var report: (TapCactus.Event) -> Void
     private var clock = ViewClock()
     private var shown = false
@@ -243,31 +278,6 @@ final class WatchingView: UIView {
             report(.viewed)
             stop()
         }
-    }
-
-    /// The part of the card that can be seen: inside the window and inside
-    /// every view that cuts off what is in it. Nothing while the app is not in front.
-    func onScreen() -> Double {
-        guard let window, window.windowScene?.activationState == .foregroundActive, window.bounds.width > 0 else { return 0 }
-        var clips = [window.bounds]
-        var view: UIView? = self
-        while let current = view, current !== window {
-            if current.isHidden || current.alpha < 0.01 { return 0 }
-            if current !== self, current.clipsToBounds { clips.append(current.convert(current.bounds, to: window)) }
-            view = current.superview
-        }
-        // A sheet or a full screen above this one covers it.
-        if let top = window.rootViewController?.topmost, let own = owner, own.isBelow(top) { return 0 }
-        return visibleShare(of: convert(bounds, to: window), through: clips)
-    }
-
-    private var owner: UIViewController? {
-        var next: UIResponder? = self
-        while let current = next {
-            if let controller = current as? UIViewController { return controller }
-            next = current.next
-        }
-        return nil
     }
 }
 
