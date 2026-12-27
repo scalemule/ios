@@ -5,6 +5,7 @@ let package = Package(
     name: "ScaleMule",
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [
+        .library(name: "ScaleMuleInstallMeasurement", targets: ["ScaleMuleInstallMeasurement"]),
         .library(name: "ScaleMuleCommerce", targets: ["ScaleMuleCommerce"]),
         .library(name: "TapCactusKit", targets: ["TapCactusKit"]),
         .library(name: "ScaleMuleCore", targets: ["ScaleMuleCore"]),
@@ -37,6 +38,8 @@ let package = Package(
     ],
     dependencies: [],
     targets: [
+        .target(name: "ScaleMuleInstallMeasurement", dependencies: ["ScaleMuleCore"], resources: [.process("PrivacyInfo.xcprivacy")]),
+        .testTarget(name: "ScaleMuleInstallMeasurementTests", dependencies: ["ScaleMuleInstallMeasurement","ScaleMuleCore"]),
         .testTarget(name: "ScaleMuleCommerceTests", dependencies: ["ScaleMuleCommerce", "ScaleMuleCore", "ScaleMuleTestHelpers"], path: "Tests/ScaleMuleCommerceTests"),
         .target(name: "ScaleMuleCommerce", dependencies: ["ScaleMuleCore"], path: "Sources/ScaleMuleCommerce", resources: [.process("PrivacyInfo.xcprivacy")]),
         .target(name: "ScaleMuleCore", path: "Sources/ScaleMuleCore", resources: [.process("PrivacyInfo.xcprivacy")]),

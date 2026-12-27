@@ -1385,6 +1385,46 @@ The queue holds at most 1,000 events per application and gateway. An invalid
 event can be rejected. Delivery is not guaranteed across uninstall, queue
 overflow or a process exit before persistence.
 
+### Optional iOS install measurement for Meta
+
+Link the separate `ScaleMuleInstallMeasurement` product only to an iOS app
+that has chosen this integration. It uses Apple's StoreKit, AdSupport and
+AppTrackingTransparency frameworks. Other SDK products have no dependency
+on it. Credentials and dataset configuration stay on the ScaleMule server.
+
+Keep one instance on the main actor. At each foreground activation use the
+same installation marker that decides whether to emit `app_first_viewed`.
+Keep that marker across app and SDK upgrades. Never mark the first use of
+this feature as a new install.
+
+```swift
+import ScaleMuleInstallMeasurement
+
+let installs = InstallMeasurement(client: app.client, distribution: .appStore)
+await installs.activated(firstOpen: firstOpen, applicationOptIn: allowAdMeasurement)
+```
+
+Set the host's `NSUserTrackingUsageDescription` and review the tracking and
+device ID disclosures before enabling. The host controls app-level consent.
+The default leaves prompting to the host. To ask for ATT while the app is
+active, pass `requestPermissionIfNeeded: true` only at an appropriate point.
+Call again with `firstOpen: false` after a deferred decision. Opting out
+clears pending local work. No identifier is read from AdSupport before
+authorization. Only the attempt count, build and clocks persist locally
+for up to five attempts on foreground activations within the first day.
+
+The SDK requires a verified StoreKit app transaction, the production
+ScaleMule gateway, and a physical device. The only tracking domain is
+`measure.scalemule.com`. It must be provisioned before use. The install
+request uses an ephemeral session without redirects or login tokens. Use `.sandbox` with a sandbox
+transaction and a server test destination. Live installs require a release
+build and an original App Store purchase on this build within the previous
+day. This intentionally excludes some delayed first opens. A current
+authorization and usable IDFA are required on each attempt. They let the
+SDK send one install to ScaleMule's dedicated attribution endpoint without
+placing the IDFA in general analytics. A ScaleMule receipt confirms storage.
+Check Meta Test Events separately before running acquisition campaigns.
+
 ### Optional Apple Ads measurement
 
 On production iOS devices, an app can call
