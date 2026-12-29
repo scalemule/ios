@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// How often this phone showed each ad today, for the ads that may be shown
 /// to one person only so many times a day. It is one small file among the
@@ -28,8 +29,12 @@ final class SeenToday: @unchecked Sendable {
     }
 
     /// The file of one app id, among what the system may clear when the phone is full.
-    static func file(of app: UUID?) -> URL? {
+    static func file(of app: UUID?, network: URL = TapCactus.site) -> URL? {
         guard let app, let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        if network != TapCactus.site {
+            let key = SHA256.hash(data: Data(network.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+            return folder.appendingPathComponent("ads-seen-\(key)-\(app.uuidString.lowercased()).json")
+        }
         return folder.appendingPathComponent("tapcactus-seen-\(app.uuidString.lowercased()).json")
     }
 

@@ -20,6 +20,9 @@ import UIKit
 public final class TapCactus: @unchecked Sendable {
     public static let site = URL(string: "https://ads.tapcactus.com")!
 
+    /// The configured origin, also used to scope ad links and local frequency limits.
+    public var networkOrigin: URL { base }
+
     enum Event: String { case shown, viewed }
 
     private let app: UUID?
@@ -35,20 +38,42 @@ public final class TapCactus: @unchecked Sendable {
     ///   - testing: The code of a test phone, from Publishers, Placements. With it the app gets
     ///     test ads only, which nobody pays for and nobody counts. Leave it out of a release.
     public convenience init(app: String, testing: String? = nil) {
+        self.init(app: app, testing: testing, base: Self.site)
+    }
+
+    /// Use the configured HTTPS origin of an independent publisher gateway
+    /// implementing the app ad contract. Never derive it from an ad or a deep link.
+    /// Invalid configuration fails closed and never selects the default network.
+    public convenience init?(app: String, networkOrigin: URL, testing: String? = nil) {
+        guard let id = UUID(uuidString: app),
+              let parts = URLComponents(url: networkOrigin, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", let host = parts.host, host.contains("."),
+              parts.percentEncodedHost == host, host.utf8.count <= 253,
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ part in
+                  !part.isEmpty && part.utf8.count <= 63 && part.first != "-" && part.last != "-" &&
+                  part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+              }), parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil, ["", "/"].contains(parts.percentEncodedPath),
+              let origin = URL(string: "https://" + host)
+        else { return nil }
+        self.init(app: id.uuidString, testing: testing, base: origin)
+    }
+
+    private convenience init(app: String, testing: String?, base: URL) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
         plain.httpShouldSetCookies = false
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
-        plain.httpAdditionalHeaders = ["User-Agent": "TapCactusKit (iPhone)"]
-        self.init(app: app, testing: testing, base: Self.site, session: URLSession(configuration: plain))
+        plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain))
     }
 
     init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil) {
         self.retries = retries
         self.app = UUID(uuidString: app)
-        self.seen = seen ?? SeenToday(file: SeenToday.file(of: self.app))
+        self.seen = seen ?? SeenToday(file: SeenToday.file(of: self.app, network: base))
         self.testing = testing
         self.base = base
         self.session = session
@@ -140,13 +165,17 @@ public final class TapCactus: @unchecked Sendable {
     }
 
     /// The status, when there was an answer, and its body when it was a good one.
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     private func send(_ path: String, _ body: [String: Any]) async -> (status: Int?, data: Data?) {
         guard let sent = try? JSONSerialization.data(withJSONObject: body) else { return (400, nil) }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.httpBody = sent
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return (nil, nil) }
+        guard let (data, response) = try? await session.data(for: request, delegate: NoRedirect()), let http = response as? HTTPURLResponse else { return (nil, nil) }
         return (http.statusCode, (200..<300).contains(http.statusCode) ? data : nil)
     }
 
