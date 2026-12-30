@@ -1456,3 +1456,11 @@ the callback and the application's ability to finish a Facebook system sheet.
 Use `EngagementService(app: app).dailyPick(locale:)` for the public daily pick. Resolve the optional listing through the published app directory. Decode `DailyRewardProgress` from the progress object returned by your authenticated backend. It is a view of confirmed play days. Only the backend can award a win, redeem an item or authorize a board color.
 
 `StoreCampaign.link(appleID:consent:)` uses a plain App Store URL by default. Supply a reviewed shared campaign and explicit visitor permission to include campaign information. Never use a personal identifier or infer an install from a tap.
+
+### Apple install attribution for an advertised iOS app
+
+Use the separate `ScaleMuleAppleAttribution` product when the app owns its conversion values. Call `AppleInstallAttribution.activated()` when a scene first becomes active and on subsequent foreground transitions on iOS 16.1 or later. Use only one writer across the app and its SDKs. Provision the network's advertised app and confirm its conversion schema before running ads.
+
+This conservative install-only schema requests fine value 0, coarse low, leaving the window open. StoreKit bridges the update to AdAttributionKit where supported. A verified production App Store purchase on the current original build within one day is required. This excludes upgrades, older purchases, late opens, debug, Simulator and TestFlight. A failed attempt may retry on a later foreground transition, up to three attempts per process. One local completion bit suppresses subsequent updates. No IDFA, login, event upload or purchase receipt leaves the app through this module.
+
+Success means Apple accepted an update. Only eligible ad interactions can generate network postbacks. Reconcile network reports independently from App Store Connect downloads and ScaleMule product analytics. This component neither imports conversions into an ads account nor connects an ordinary website tap to an install. The optional identifier-based Meta product has separate permissions and setup.
