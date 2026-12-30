@@ -1450,3 +1450,9 @@ Apps with an existing verified login history may supply `lastUsed` and preserve
 their UI test identifier with `contactIdentifier`. The contact action receives
 the matching enabled method. Only include Facebook after checking registration,
 the callback and the application's ability to finish a Facebook system sheet.
+
+### Daily picks and member reward progress
+
+Use `EngagementService(app: app).dailyPick(locale:)` for the public daily pick. Resolve the optional listing through the published app directory. Decode `DailyRewardProgress` from the progress object returned by your authenticated backend. It is a view of confirmed play days. Only the backend can award a win, redeem an item or authorize a board color.
+
+`StoreCampaign.link(appleID:consent:)` uses a plain App Store URL by default. Supply a reviewed shared campaign and explicit visitor permission to include campaign information. Never use a personal identifier or infer an install from a tap.
