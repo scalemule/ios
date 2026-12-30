@@ -239,7 +239,7 @@ extension AnalyticsEventsTests {
         let gate = AnalyticsPermission(client: app.client, revision: "1", defaults: store) { true }
         gate.choose(until: Date().addingTimeInterval(60))
         let queue = AnalyticsEvents(client: app.client, flushAfterSeconds: 3600, defaults: store, permission: gate)
-        await queue.recordUsage("photo_zoomed", fields: [:], userId: nil, at: Date().addingTimeInterval(-8 * 86400), elapsed: nil)
+        await queue.recordUsage("photo_zoomed", fields: [:], userId: nil, at: Date().addingTimeInterval(-86401), elapsed: nil)
         await queue.recordUsage("renewal_reviewed", fields: [:], userId: "unexpected", at: Date(), elapsed: nil)
         await queue.flush()
         let health = await queue.health

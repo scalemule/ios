@@ -185,7 +185,7 @@ public actor AnalyticsEvents {
             buffer.removeAll { event in
                 guard let date = formatter.date(from: event.timestamp) ?? legacy.date(from: event.timestamp)
                 else { return true }
-                return now.timeIntervalSince(date) > 7 * 86400 || date.timeIntervalSince(now) > 300
+                return now.timeIntervalSince(date) > 86400 || date.timeIntervalSince(now) > 300
             }
             if buffer.count != before {
                 health.expired += before - buffer.count
