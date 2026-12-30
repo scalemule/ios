@@ -11,12 +11,15 @@ public final class ProductActivity {
     public var allowed: Bool { permission.allowed }
 
     public init(client: HTTPClient, product: String, revision: String,
+                acquisition: AcquisitionRoute? = nil,
                 eligible: @escaping @Sendable () -> Bool) {
         let policy = AnalyticsPermission(client: client, revision: revision, eligible: eligible)
         permission = policy
         let writer = AnalyticsEvents.shared(client: client, permission: policy)
         events = writer
-        usage = AppUsage(events: writer, metadata: ["game": product, "surface": "app", "goal_revision": "1"])
+        var fields = ["game": product, "surface": "app", "goal_revision": "1"]
+        if let acquisition { fields.merge(acquisition.fields) { original, _ in original } }
+        usage = AppUsage(events: writer, metadata: fields)
     }
 
     public func choose(until: Date?) {

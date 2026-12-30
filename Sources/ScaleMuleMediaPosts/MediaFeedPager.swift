@@ -35,6 +35,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
     private let onNearEnd: () -> Void
     private let onRefresh: (() async -> Void)?
     private let onZoom: (Item) -> Void
+    private let onPageTurn: (Item, Item) -> Void
     private let content: (Item, Bool) -> Content
     @Environment(\.scenePhase) private var scene
     @StateObject private var visibility = FeedVisibility()
@@ -46,6 +47,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
                 activate: @escaping (Item?) -> Void, prepare: @escaping ([Item]) -> Void,
                 cancel: @escaping () -> Void, suspend: (() -> Void)? = nil, onNearEnd: @escaping () -> Void = {},
                 onRefresh: (() async -> Void)? = nil, onZoom: @escaping (Item) -> Void = { _ in },
+                onPageTurn: @escaping (Item, Item) -> Void = { _, _ in },
                 @ViewBuilder content: @escaping (Item, Bool) -> Content) {
         self.items = items
         _activeID = activeID
@@ -60,6 +62,7 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
         self.onNearEnd = onNearEnd
         self.onRefresh = onRefresh
         self.onZoom = onZoom
+        self.onPageTurn = onPageTurn
         self.content = content
     }
 
@@ -67,7 +70,8 @@ public struct MediaFeedPager<Item: Identifiable, Content: View>: View where Item
         FeedPager(items: items, activeID: $activeID, lookahead: 8, lookaheadPolicy: lookaheadPolicy, maximumZoom: maximumZoom,
                   onUpcoming: { if visibility.isActive { prepare($0) } },
                   onActiveChanged: { if visibility.isActive { activate($0) } },
-                  onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { item, selected in
+                  onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom,
+                  onPageTurn: { if visibility.isActive { onPageTurn($0, $1) } }) { item, selected in
             VisibleFeedCell(visibility: visibility, item: item, selected: selected, content: content)
         }
             .onAppear {
@@ -162,6 +166,7 @@ public struct MediaPostFeedPager<Content: View>: View {
     private let onNearEnd: () -> Void
     private let onRefresh: (() async -> Void)?
     private let onZoom: (MediaPost) -> Void
+    private let onPageTurn: (MediaPost, MediaPost) -> Void
     private let content: (MediaPost, Bool) -> Content
     @StateObject private var preparation: PostPreparation
 
@@ -169,6 +174,7 @@ public struct MediaPostFeedPager<Content: View>: View {
                 incoming: MediaPost? = nil, isVisible: Bool = true, prefetchEnabled: Bool = true, maximumZoom: CGFloat = 4,
                 onNearEnd: @escaping () -> Void = {}, onRefresh: (() async -> Void)? = nil,
                 onZoom: @escaping (MediaPost) -> Void = { _ in },
+                onPageTurn: @escaping (MediaPost, MediaPost) -> Void = { _, _ in },
                 @ViewBuilder content: @escaping (MediaPost, Bool) -> Content) {
         self.items = items
         _activeID = activeID
@@ -180,6 +186,7 @@ public struct MediaPostFeedPager<Content: View>: View {
         self.onNearEnd = onNearEnd
         self.onRefresh = onRefresh
         self.onZoom = onZoom
+        self.onPageTurn = onPageTurn
         self.content = content
         _preparation = StateObject(wrappedValue: PostPreparation(photos: photos))
     }
@@ -191,7 +198,8 @@ public struct MediaPostFeedPager<Content: View>: View {
                        prepare: { posts in
                            if prefetchEnabled { preparation.prepare(posts, incoming: incoming, videos: videos) }
                        },
-                       cancel: preparation.cancel, onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom) { post, active in
+                       cancel: preparation.cancel, onNearEnd: onNearEnd, onRefresh: onRefresh, onZoom: onZoom,
+                       onPageTurn: onPageTurn) { post, active in
             content(post, active).environment(\.feedVideoPreloader, preparation.players)
         }
     }

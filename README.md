@@ -1464,3 +1464,27 @@ Use the separate `ScaleMuleAppleAttribution` product when the app owns its conve
 This conservative install-only schema requests fine value 0, coarse low, leaving the window open. StoreKit bridges the update to AdAttributionKit where supported. A verified production App Store purchase on the current original build within one day is required. This excludes upgrades, older purchases, late opens, debug, Simulator and TestFlight. A failed attempt may retry on a later foreground transition, up to three attempts per process. One local completion bit suppresses subsequent updates. No IDFA, login, event upload or purchase receipt leaves the app through this module.
 
 Success means Apple accepted an update. Only eligible ad interactions can generate network postbacks. Reconcile network reports independently from App Store Connect downloads and ScaleMule product analytics. This component neither imports conversions into an ads account nor connects an ordinary website tap to an install. The optional identifier-based Meta product has separate permissions and setup.
+
+### Measuring acquisition without assigning unverified credit
+
+Keep first measured use, Apple conversion updates, partner delivery and paid attribution separate.
+For an app with no verified individual channel, pass `AcquisitionRoute.none` to
+`ProductActivity` or merge its `fields` into `AppUsage` metadata. Permission
+for first-party analytics does not permit advertising. A new permission grant
+may start a new measurement cohort. Never count it as an App Store install.
+
+Use `AcquisitionRoute.diagnostic` only with a debug build flag and validated
+per-app bindings. An absent or ambiguous selection closes both routes.
+Use Firebase DebugView alone or the sandbox install client alone. Do not emit a
+custom Firebase first_open. Do not combine server delivery with another
+install sender for the same partner. The app must enforce the returned route.
+The optional `InstallMeasurement.onIngress` callback distinguishes a recorded
+ScaleMule request, a terminal rejection and an uncertain attempt. Count server
+jobs by their stable event identity, never by callback count. Check destination
+receipts separately. A receipt provides no evidence of an ad click.
+
+Apps that own a conversion schema may retain one `AppleMilestones` instance
+instead of calling `AppleInstallAttribution.activated()`. Call `record(.open)`
+when active. Use `published()` for a successful publication or `record` with
+catalog, checkout and verified purchase for the gifts schema. Disable competing
+conversion-value writers. Updates carry only numeric and coarse values.
