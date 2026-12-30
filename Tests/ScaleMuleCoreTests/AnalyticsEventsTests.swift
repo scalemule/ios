@@ -183,3 +183,50 @@ final class AnalyticsEventsTests: XCTestCase {
         XCTAssertEqual(batches[0]["anonymous_id"] as? String, batches[1]["anonymous_id"] as? String)
     }
 }
+
+extension AnalyticsEventsTests {
+    func testRevocationPurgesQueueAndInstallationBeforeNextGrant() async throws {
+        let (app, _) = createTestClient()
+        let store = freshDefaults()
+        let gate = AnalyticsPermission(client: app.client, revision: "1", defaults: store) { true }
+        let queue = AnalyticsEvents(client: app.client, flushAfterSeconds: 3600, defaults: store, permission: gate)
+        await queue.recordUsage("app_viewed", fields: [:], userId: nil, at: Date(), elapsed: nil)
+        let denied = await queue.pendingCount
+        XCTAssertEqual(denied, 0)
+        XCTAssertNil(store.string(forKey: AnalyticsEvents.anonymousIdKey))
+        gate.choose(until: Date().addingTimeInterval(60))
+        let old = await queue.identity()
+        await queue.recordUsage("app_viewed", fields: [:], userId: nil, at: Date(), elapsed: nil)
+        await queue.recordUsage("app_viewed", fields: [:], userId: nil, at: Date(), elapsed: nil)
+        let permitted = await queue.pendingCount
+        XCTAssertEqual(permitted, 3)
+        gate.choose(until: nil)
+        await queue.flush()
+        let revoked = await queue.pendingCount
+        XCTAssertEqual(revoked, 0)
+        XCTAssertNil(store.string(forKey: AnalyticsEvents.anonymousIdKey))
+        gate.choose(until: Date().addingTimeInterval(60))
+        let fresh = await queue.identity()
+        XCTAssertNotEqual(fresh.anonymousId, old.anonymousId)
+        XCTAssertNotEqual(fresh.sessionId, old.sessionId)
+        gate.choose(until: nil)
+        await queue.refreshPermission()
+    }
+
+    func testExpiredOrChangedPolicyNeverRestoresQueue() async throws {
+        let (app, _) = createTestClient()
+        let store = freshDefaults()
+        let gate = AnalyticsPermission(client: app.client, revision: "1", defaults: store) { true }
+        gate.choose(until: Date().addingTimeInterval(60))
+        let queue = AnalyticsEvents(client: app.client, flushAfterSeconds: 3600, defaults: store, permission: gate)
+        await queue.recordUsage("app_viewed", fields: [:], userId: nil, at: Date(), elapsed: nil)
+        let revised = AnalyticsPermission(client: app.client, revision: "2", defaults: store) { true }
+        XCTAssertFalse(revised.allowed)
+        let after = AnalyticsEvents(client: app.client, defaults: store, permission: revised)
+        let count = await after.pendingCount
+        XCTAssertEqual(count, 0)
+        revised.choose(until: Date().addingTimeInterval(-60))
+        XCTAssertFalse(revised.allowed)
+        await queue.refreshPermission()
+    }
+}

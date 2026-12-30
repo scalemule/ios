@@ -145,11 +145,14 @@ public final class AppUsage {
     }
 
     private func enqueue(_ name: String, _ properties: [String: String], elapsed: Int?) {
+        let snapshot = events.grant
+        guard events.accepts(snapshot) else { return }
         let fields = properties.merging(metadata) { _, release in release }
         let now = Date()
         // Retain event order and capture identity and occurrence time before any network await.
         tail = Task { [tail, events, userId] in
             await tail?.value
+            guard events.accepts(snapshot) else { return }
             await events.recordUsage(name, fields: fields, userId: userId, at: now, elapsed: elapsed)
         }
     }

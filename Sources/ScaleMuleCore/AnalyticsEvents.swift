@@ -24,13 +24,13 @@ public actor AnalyticsEvents {
     }
     private static let registry = Registry()
 
-    public nonisolated static func shared(client: HTTPClient) -> AnalyticsEvents {
-        let key = pendingEventsKey(for: client)
+    public nonisolated static func shared(client: HTTPClient, permission: AnalyticsPermission? = nil) -> AnalyticsEvents {
+        let key = pendingEventsKey(for: client) + (permission == nil ? "" : ".gated")
         registry.lock.lock()
         defer { registry.lock.unlock() }
         if let existing = registry.writers[key]?.instance { return existing }
         registry.writers = registry.writers.filter { $0.value.instance != nil }
-        let instance = AnalyticsEvents(client: client)
+        let instance = AnalyticsEvents(client: client, permission: permission)
         registry.writers[key] = Registry.Entry(instance)
         return instance
     }
@@ -82,6 +82,8 @@ public actor AnalyticsEvents {
         if store.string(forKey: ownerKey) == nil { store.set(scope, forKey: ownerKey) }
         return store.string(forKey: ownerKey) == scope ? "" : scope + "."
     }
+    private nonisolated let permission: AnalyticsPermission?
+    private var generation: UUID?
     private var retryAfter: Date?
     private var batchLimit: Int
     private var buffer: [Pending] = []
@@ -91,29 +93,76 @@ public actor AnalyticsEvents {
     private let maxBuffer: Int
     private let flushDelay: UInt64
 
-    public init(client: HTTPClient, maxBuffer: Int = 25, flushAfterSeconds: Double = 5, defaults: UserDefaults = .standard) {
+    public init(client: HTTPClient, maxBuffer: Int = 25, flushAfterSeconds: Double = 5, defaults: UserDefaults = .standard, permission: AnalyticsPermission? = nil) {
+        self.permission = permission
         self.client = client
         self.defaults = defaults
-        self.queueKey = Self.pendingEventsKey(for: client)
+        let primary = Self.pendingEventsKey(for: client)
+        if permission != nil {
+            // Migration must not replay pre-permission gameplay on an upgrade.
+            Self.erase(defaults, key: primary, prefix: Self.prefix(defaults, scope: primary))
+        }
+        self.queueKey = permission == nil ? primary : primary + ".gated"
         self.identityPrefix = Self.prefix(defaults, scope: queueKey)
         self.maxBuffer = min(100, max(1, maxBuffer))
         self.batchLimit = min(100, max(1, maxBuffer))
         self.flushDelay = UInt64(flushAfterSeconds * 1_000_000_000)
+        self.generation = permission?.generation
+        let grantKey = queueKey + ".generation"
+        if permission != nil && (generation == nil || defaults.string(forKey: grantKey) != generation?.uuidString) {
+            Self.erase(defaults, key: queueKey, prefix: identityPrefix)
+            defaults.set(generation?.uuidString, forKey: grantKey)
+        }
         self.buffer = (defaults.data(forKey: queueKey)
                        .flatMap { try? JSONDecoder().decode([Pending].self, from: $0) }) ?? []
         if !buffer.isEmpty { Task { await self.flush() } }
     }
 
+    private nonisolated static func erase(_ store: UserDefaults, key: String, prefix: String) {
+        for suffix in ["", ".activeSession", ".activeMilliseconds", ".measured", ".generation"] {
+            store.removeObject(forKey: key + suffix)
+        }
+        for label in [anonymousIdKey, sessionIdKey, lastEventKey] { store.removeObject(forKey: prefix + label) }
+    }
+
+    /// Call after withdrawal, account reset, and eligibility changes. Automatic
+    /// retries and new records also consult the current permission independently.
+    @discardableResult public func refreshPermission() -> Bool {
+        guard let permission else { return true }
+        let next = permission.generation
+        if generation != next {
+            flushTask?.cancel()
+            flushTask = nil
+            buffer = []
+            retryAfter = nil
+            failedAttempts = 0
+            batchLimit = maxBuffer
+            Self.erase(defaults, key: queueKey, prefix: identityPrefix)
+            defaults.set(next?.uuidString, forKey: queueKey + ".generation")
+            generation = next
+        }
+        return next != nil
+    }
+
+    nonisolated var grant: UUID? { permission?.generation }
+    nonisolated func accepts(_ snapshot: UUID?) -> Bool {
+        permission == nil || (snapshot != nil && permission?.generation == snapshot)
+    }
+
     /// Record an event (fire and forget). Values must be strings, numbers or booleans.
     public nonisolated func emit(_ name: String, _ properties: [String: Any?] = [:], userId: String? = nil) {
+        let snapshot = grant
+        guard accepts(snapshot) else { return }
         let clean = properties.compactMapValues { $0 }.mapValues(AnyCodable.init)
         let timestamp = ISO8601DateFormatter().string(from: Date())
-        Task { await self.record(name: name, properties: clean, timestamp: timestamp, userId: userId) }
+        Task {
+            await self.record(name: name, properties: clean, timestamp: timestamp, userId: userId, snapshot: snapshot)
+        }
     }
 
     /// Send what is waiting now (for example when the app goes to the background).
     public func flush() async {
-        guard !sending, !buffer.isEmpty else { return }
+        guard refreshPermission(), !sending, !buffer.isEmpty else { return }
         if let retryAfter, retryAfter > Date() {
             scheduleFlush(after: UInt64(max(0.01, min(300, retryAfter.timeIntervalSinceNow)) * 1e9))
             return
@@ -124,7 +173,8 @@ public actor AnalyticsEvents {
         defer { sending = false }
         let device = Self.device
         let userAgent = Self.userAgent()
-        while !buffer.isEmpty {
+        while refreshPermission(), !buffer.isEmpty {
+            let sentUnder = generation
             let scoped = buffer.first?.installationScoped == true
             let batch = Array(buffer.prefix(batchLimit).prefix { ($0.installationScoped == true) == scoped })
             let events: [[String: Any]] = batch.map { item in
@@ -148,6 +198,8 @@ public actor AnalyticsEvents {
                 retryable: false,
                 headers: ["User-Agent": userAgent]
             ), as: Receipt.self)
+            guard refreshPermission() else { return }
+            if sentUnder != generation { continue }
             var completed = Set<UUID>()
             if let receipt = result.data {
                 if let retry = receipt.retryIndices,
@@ -183,6 +235,7 @@ public actor AnalyticsEvents {
 
     /// The ids sent with events now; starts a new session after 30 minutes without events.
     public func identity(now: Date = Date()) -> Identity {
+        guard refreshPermission() else { return Identity(anonymousId: "", sessionId: "") }
         let anonymous: String
         if let saved = defaults.string(forKey: identityPrefix + Self.anonymousIdKey), !saved.isEmpty {
             anonymous = saved
@@ -257,15 +310,17 @@ public actor AnalyticsEvents {
         return "\(name.isEmpty ? "App" : name)/\(version) (\(build)) \(device.os)/\(device.osVersion) (\(device.model)) SMSwiftKit"
     }
 
-    private func record(name: String, properties: [String: AnyCodable], timestamp: String, userId: String?) {
+    private func record(name: String, properties: [String: AnyCodable], timestamp: String, userId: String?, snapshot: UUID?) {
+        guard accepts(snapshot), refreshPermission() else { return }
         let who = identity()
         let hasClock = defaults.string(forKey: queueKey + ".activeSession") == who.sessionId
         let seconds = hasClock ? defaults.integer(forKey: queueKey + ".activeMilliseconds") / 1000 : nil
         append(Pending(id: UUID(), name: name, properties: properties, timestamp: timestamp,
-                       userId: userId, identity: who, duration: seconds))
+                       userId: userId, identity: who, duration: seconds, installationScoped: permission != nil))
     }
 
     func recordUsage(_ name: String, fields: [String: String], userId: String?, at date: Date, elapsed: Int?) {
+        guard refreshPermission() else { return }
         if name == "app_viewed" && fields["visit"] == nil {
             let marker = queueKey + ".measured"
             let first = !defaults.bool(forKey: marker)
