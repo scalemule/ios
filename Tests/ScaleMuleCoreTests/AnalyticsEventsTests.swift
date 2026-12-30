@@ -229,4 +229,25 @@ extension AnalyticsEventsTests {
         XCTAssertFalse(revised.allowed)
         await queue.refreshPermission()
     }
+
+    func testProductMeasurementPreservesOtherQueuesAndDropsStaleAndIdentifiedRecords() async {
+        let (app, _) = createTestClient()
+        let store = freshDefaults()
+        let primary = AnalyticsEvents.pendingEventsKey(for: app.client)
+        let unrelated = Data("preserve".utf8)
+        store.set(unrelated, forKey: primary)
+        let gate = AnalyticsPermission(client: app.client, revision: "1", defaults: store) { true }
+        gate.choose(until: Date().addingTimeInterval(60))
+        let queue = AnalyticsEvents(client: app.client, flushAfterSeconds: 3600, defaults: store, permission: gate)
+        await queue.recordUsage("photo_zoomed", fields: [:], userId: nil, at: Date().addingTimeInterval(-8 * 86400), elapsed: nil)
+        await queue.recordUsage("renewal_reviewed", fields: [:], userId: "unexpected", at: Date(), elapsed: nil)
+        await queue.flush()
+        let health = await queue.health
+        XCTAssertEqual(health.expired, 1)
+        XCTAssertEqual(health.rejected, 1)
+        XCTAssertEqual(store.data(forKey: primary), unrelated)
+        let upgrade = AnalyticsPermission(client: app.client, revision: "1", defaults: store, replacesLegacyQueue: true) { true }
+        _ = AnalyticsEvents(client: app.client, defaults: store, permission: upgrade)
+        XCTAssertNil(store.data(forKey: primary))
+    }
 }

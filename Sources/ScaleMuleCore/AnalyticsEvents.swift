@@ -89,6 +89,14 @@ public actor AnalyticsEvents {
     private var buffer: [Pending] = []
     private var flushTask: Task<Void, Never>?
     private var sending = false
+    /// Local, aggregate diagnostics. No identifiers or automatic uploads.
+    public struct DeliveryHealth: Sendable {
+        public fileprivate(set) var retries = 0
+        public fileprivate(set) var overflow = 0
+        public fileprivate(set) var rejected = 0
+        public fileprivate(set) var expired = 0
+    }
+    public private(set) var health = DeliveryHealth()
     private var failedAttempts = 0
     private let maxBuffer: Int
     private let flushDelay: UInt64
@@ -98,7 +106,7 @@ public actor AnalyticsEvents {
         self.client = client
         self.defaults = defaults
         let primary = Self.pendingEventsKey(for: client)
-        if permission != nil && !defaults.bool(forKey: primary + ".migrated") {
+        if permission?.replacesLegacyQueue == true && !defaults.bool(forKey: primary + ".migrated") {
             // Migration must not replay pre-permission gameplay on an upgrade.
             Self.erase(defaults, key: primary, prefix: Self.prefix(defaults, scope: primary))
             defaults.set(true, forKey: primary + ".migrated")
@@ -136,6 +144,7 @@ public actor AnalyticsEvents {
             flushTask?.cancel()
             flushTask = nil
             buffer = []
+            health = DeliveryHealth()
             retryAfter = nil
             failedAttempts = 0
             batchLimit = maxBuffer
@@ -156,7 +165,9 @@ public actor AnalyticsEvents {
         let snapshot = grant
         guard accepts(snapshot) else { return }
         let clean = properties.compactMapValues { $0 }.mapValues(AnyCodable.init)
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = formatter.string(from: Date())
         Task {
             await self.record(name: name, properties: clean, timestamp: timestamp, userId: userId, snapshot: snapshot)
         }
@@ -165,6 +176,23 @@ public actor AnalyticsEvents {
     /// Send what is waiting now (for example when the app goes to the background).
     public func flush() async {
         guard refreshPermission(), !sending, !buffer.isEmpty else { return }
+        if permission != nil {
+            let before = buffer.count
+            let now = Date()
+            let formatter = ISO8601DateFormatter()
+            let legacy = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            buffer.removeAll { event in
+                guard let date = formatter.date(from: event.timestamp) ?? legacy.date(from: event.timestamp)
+                else { return true }
+                return now.timeIntervalSince(date) > 7 * 86400 || date.timeIntervalSince(now) > 300
+            }
+            if buffer.count != before {
+                health.expired += before - buffer.count
+                persist()
+                if buffer.isEmpty { return }
+            }
+        }
         if let retryAfter, retryAfter > Date() {
             scheduleFlush(after: UInt64(max(0.01, min(300, retryAfter.timeIntervalSinceNow)) * 1e9))
             return
@@ -181,7 +209,7 @@ public actor AnalyticsEvents {
             let batch = Array(buffer.prefix(batchLimit).prefix { ($0.installationScoped == true) == scoped })
             let events: [[String: Any]] = batch.map { item in
                 var payload = Self.payload(name: item.name, properties: item.properties, timestamp: item.timestamp,
-                                           identity: item.identity, device: device, userId: item.userId)
+                                           identity: item.identity, device: device, userId: permission == nil ? item.userId : nil)
                 payload["client_event_id"] = item.id.uuidString.lowercased()
                 payload["session_duration_seconds"] = item.duration
                 if item.name == "campaign_opened" || item.name == "apple_ads_attributed" {
@@ -206,20 +234,23 @@ public actor AnalyticsEvents {
             if let receipt = result.data {
                 if let retry = receipt.retryIndices,
                    receipt.tracked >= 0, receipt.tracked + retry.count <= batch.count,
-                   retry.allSatisfy({ batch.indices.contains($0) }) {
+                   Set(retry).count == retry.count, retry.allSatisfy({ batch.indices.contains($0) }) {
+                    health.rejected += batch.count - retry.count - receipt.tracked
                     let keep = Set(retry)
                     completed = Set(batch.indices.filter { !keep.contains($0) }.map { batch[$0].id })
-                } else if receipt.tracked == batch.count {
+                } else if receipt.retryIndices == nil && receipt.tracked == batch.count {
                     completed = Set(batch.map(\.id))
                 }
             } else if let status = result.error?.statusCode, [400, 413, 422].contains(status) {
                 // Isolate a malformed event without dropping valid neighbours.
                 if batch.count > 1 { batchLimit = max(1, batch.count / 2); continue }
+                health.rejected += 1
                 completed = Set(batch.map(\.id))
             }
             buffer.removeAll { completed.contains($0.id) }
             persist()
             if completed.count < batch.count {
+                health.retries += 1
                 failedAttempts += 1
                 let seconds = min(300.0, 5.0 * pow(2.0, Double(min(failedAttempts - 1, 6))))
                 retryAfter = Date().addingTimeInterval(seconds)
@@ -325,12 +356,15 @@ public actor AnalyticsEvents {
         guard refreshPermission() else { return }
         if name == "app_viewed" && fields["visit"] == nil {
             let marker = queueKey + ".measured"
-            let first = !defaults.bool(forKey: marker)
-            defaults.set(true, forKey: marker)
+            let first = !defaults.bool(forKey: marker) && !buffer.contains { $0.name == "app_first_viewed" }
             var visit = fields
             visit["visit"] = first ? "first_measured" : "returning"
             recordUsage(name, fields: visit, userId: userId, at: date, elapsed: nil)
-            if first { recordUsage("app_first_viewed", fields: fields, userId: userId, at: date, elapsed: nil) }
+            if first {
+                recordUsage("app_first_viewed", fields: fields, userId: userId, at: date, elapsed: nil)
+                // Recover the marker from the persisted event after an interrupted write.
+                if buffer.contains(where: { $0.name == "app_first_viewed" }) { defaults.set(true, forKey: marker) }
+            }
             return
         }
         let who = identity(now: date)
@@ -352,11 +386,13 @@ public actor AnalyticsEvents {
     }
 
     private func append(_ item: Pending) {
+        if permission != nil && item.userId != nil { health.rejected += 1; return }
         buffer.append(item)
         if buffer.count > Self.maxQueuedEvents {
             // Prefer losing a pulse over a first open or conversion on long offline runs.
             let disposable = buffer.firstIndex { $0.name == "app_engaged" || $0.name == "page_viewed" }
-            buffer.remove(at: disposable ?? 0)
+            health.overflow += 1
+            buffer.remove(at: disposable ?? buffer.firstIndex { $0.name != "app_first_viewed" } ?? 0)
         }
         persist()
         guard !sending, retryAfter == nil else { return }

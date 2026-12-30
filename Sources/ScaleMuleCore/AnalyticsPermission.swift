@@ -5,6 +5,7 @@ import Foundation
 public final class AnalyticsPermission: @unchecked Sendable {
     private let store: UserDefaults
     private let key: String
+    let replacesLegacyQueue: Bool
     private let revision: String
     private let eligible: @Sendable () -> Bool
     private struct Grant: Codable {
@@ -13,9 +14,10 @@ public final class AnalyticsPermission: @unchecked Sendable {
         let until: Date
     }
 
-    public init(client: HTTPClient, revision: String, defaults: UserDefaults = .standard,
+    public init(client: HTTPClient, revision: String, defaults: UserDefaults = .standard, replacesLegacyQueue: Bool = false,
                 eligible: @escaping @Sendable () -> Bool) {
         self.store = defaults
+        self.replacesLegacyQueue = replacesLegacyQueue
         self.key = AnalyticsEvents.pendingEventsKey(for: client) + ".permission"
         self.revision = revision
         self.eligible = eligible
