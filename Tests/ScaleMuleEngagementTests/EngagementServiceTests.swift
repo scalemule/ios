@@ -240,6 +240,20 @@ final class EngagementServiceTests: XCTestCase {
         XCTAssertEqual(refused.error.map(EngagementError.init), .accountDeleted)
     }
 
+    func testDailyPickDoesNotForwardTheMemberSession() async {
+        let engagement = await service(signedIn: true)
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/engagement/picks/daily")
+            XCTAssertEqual(request.url?.query, "locale=en-US")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            return TestFixtures.envelopedResponse(json: #"{"can_save":true,"day":"2026-12-30","listing_id":null,"picks_enabled":true}"#)
+        }
+        let result = assertApiSuccess(await engagement.dailyPick(locale: "en-US"))
+        XCTAssertTrue(result?.picksEnabled == true)
+        XCTAssertTrue(result?.canSave == true)
+        XCTAssertNil(result?.listingID)
+    }
+
     func testPicksAreReadWithoutAnAccountAndAgainWhenTheSessionHasEnded() async {
         let anonymous = await service(signedIn: false)
         MockURLProtocol.requestHandler = { request in
