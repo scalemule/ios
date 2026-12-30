@@ -83,6 +83,9 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
     public var onRefresh: (() async -> Void)?
     /// Called once when a pinch that enlarged a post ends (usage analytics).
     public var onZoom: (Item) -> Void
+    /// A settled user drag to a different page. Excludes refresh, initial
+    /// rendering, transient midpoint crossings and programmatic scrolling.
+    public var onPageTurn: (Item, Item) -> Void
     /// A post; `isActive` is true while it is the one on screen.
     public var content: (Item, Bool) -> Content
 
@@ -98,6 +101,7 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
         onNearEnd: @escaping () -> Void = {},
         onRefresh: (() async -> Void)? = nil,
         onZoom: @escaping (Item) -> Void = { _ in },
+        onPageTurn: @escaping (Item, Item) -> Void = { _, _ in },
         @ViewBuilder content: @escaping (Item, Bool) -> Content
     ) {
         self.items = items
@@ -111,6 +115,7 @@ public struct FeedPager<Item: Identifiable, Content: View>: UIViewControllerRepr
         self.onNearEnd = onNearEnd
         self.onRefresh = onRefresh
         self.onZoom = onZoom
+        self.onPageTurn = onPageTurn
         self.content = content
     }
 
@@ -152,6 +157,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     private var itemsByID: [Item.ID: Item] = [:]
     private var order: [Item.ID] = []
     private var active: Item.ID?
+    private var dragStart: Item.ID?
     private let activity = FeedActivity<Item.ID>()
     private var movingBackward = false
     private var justReversed = false
@@ -312,13 +318,27 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
 
     // MARK: - Scrolling
 
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dragStart = currentID()
+    }
+
+    private func settleDrag() {
+        defer { dragStart = nil }
+        let current = currentID()
+        setActive(current)
+        guard let previous = dragStart, let current, previous != current,
+              let from = itemsByID[previous], let to = itemsByID[current],
+              collectionView.refreshControl?.isRefreshing != true else { return }
+        pager.onPageTurn(from, to)
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard dataSource != nil else { return }
         setActive(currentID())
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        setActive(currentID())
+        settleDrag()
     }
 
     public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
@@ -326,7 +346,7 @@ public final class FeedPagerController<Item: Identifiable, Content: View>: UIVie
     }
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { setActive(currentID()) }
+        if !decelerate { settleDrag() }
     }
 
     // MARK: - Pinch to enlarge
