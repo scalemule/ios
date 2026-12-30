@@ -56,6 +56,15 @@ public final class EngagementService: ServiceModule {
         self.init(client: app.client)
     }
 
+    /// Reload on each account change. Native access is read-only.
+    public func giftHistory() async -> ApiResponse<GiftHistory> {
+        guard await isSignedIn() else { return .failure(Self.notSignedIn) }
+        return await client.request(RequestOptions(
+            method: .post, path: "/v1/engagement/me/gifts",
+            body: ["action": "history"], credential: .accessToken
+        ))
+    }
+
     // MARK: - Summary
 
     /// The person's streak, stamps, this week's picks and what is switched
