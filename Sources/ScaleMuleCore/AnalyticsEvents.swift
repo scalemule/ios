@@ -98,16 +98,18 @@ public actor AnalyticsEvents {
         self.client = client
         self.defaults = defaults
         let primary = Self.pendingEventsKey(for: client)
-        if permission != nil {
+        if permission != nil && !defaults.bool(forKey: primary + ".migrated") {
             // Migration must not replay pre-permission gameplay on an upgrade.
             Self.erase(defaults, key: primary, prefix: Self.prefix(defaults, scope: primary))
+            defaults.set(true, forKey: primary + ".migrated")
         }
         self.queueKey = permission == nil ? primary : primary + ".gated"
         self.identityPrefix = Self.prefix(defaults, scope: queueKey)
         self.maxBuffer = min(100, max(1, maxBuffer))
         self.batchLimit = min(100, max(1, maxBuffer))
         self.flushDelay = UInt64(flushAfterSeconds * 1_000_000_000)
-        self.generation = permission?.generation
+        let generation = permission?.generation
+        self.generation = generation
         let grantKey = queueKey + ".generation"
         if permission != nil && (generation == nil || defaults.string(forKey: grantKey) != generation?.uuidString) {
             Self.erase(defaults, key: queueKey, prefix: identityPrefix)
