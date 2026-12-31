@@ -36,6 +36,15 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
         let signature: String
     }
 
+    /// Snapshot of the non-personal request fields. Never retain test codes or excluded ad IDs here.
+    struct RequestContext: Sendable, Equatable {
+        let screen: String
+        let spaces: [String]
+        let system: String
+        let excludedAds: Int
+    }
+    let context: RequestContext
+
     /// Names this ad on this screen, once.
     public let id: UUID
     /// The ad space it was chosen for, as you named it in TapCactus.
@@ -113,13 +122,13 @@ struct AdsAnswer: Decodable {
     let ads: [String: Item]
     let test: Bool?
 
-    func ads(from site: URL) -> [String: TapCactusAd] {
+    func ads(from site: URL, context: TapCactusAd.RequestContext) -> [String: TapCactusAd] {
         var out: [String: TapCactusAd] = [:]
         for (space, item) in ads {
             guard !item.label.isEmpty, !item.advertiser.isEmpty, !item.headline.isEmpty,
                   let link = Self.secure(item.link), link.host == site.host, link.port == site.port else { continue }
             out[space] = TapCactusAd(
-                id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
+                context: context, id: item.id, space: space, label: item.label, advertiser: item.advertiser, headline: item.headline,
                 text: item.text ?? "", button: item.button ?? "", about: item.about ?? "", picture: Self.picture(item.picture), logo: Self.picture(item.logo),
                 video: Self.picture(item.picture) == nil ? nil : Self.video(item.video),
                 link: link, limit: item.limit.flatMap { $0.a_day > 0 ? .init(ad: $0.ad.uuidString.lowercased(), aDay: $0.a_day) : nil },

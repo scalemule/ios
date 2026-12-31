@@ -88,12 +88,16 @@ public final class TapCactus: @unchecked Sendable {
     /// shown twice on it.
     public func ads(for spaces: [String], screen: String) async -> [String: TapCactusAd] {
         guard let app, !spaces.isEmpty else { return [:] }
-        var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": Array(Set(spaces)).sorted(), "screen": screen, "system": await Self.system()]
+        let system = await Self.system()
+        let requested = Array(Set(spaces)).sorted()
+        var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
         if let testing { body["test"] = testing }
         let enough = seen.enough()
         if !enough.isEmpty { body["seen_enough"] = enough }
         guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
-        return answer.ads(from: base).filter { spaces.contains($0.key) }
+        let context = TapCactusAd.RequestContext(screen: screen, spaces: requested, system: system,
+                                                  excludedAds: enough.count)
+        return answer.ads(from: base, context: context).filter { spaces.contains($0.key) }
     }
 
     /// Whether this person has seen the ad as often as they may today. Asked

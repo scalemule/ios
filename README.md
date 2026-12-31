@@ -1162,6 +1162,10 @@ ScrollView {
   asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode. Then, and when
   it cannot be played, the ad's picture shows instead; an ad with a video always has one. So that it does not stop the person's music, the kit sets the audio session to `.ambient` when the
   app has left it at the system's own `.soloAmbient`.
+- **About this ad:** the card's menu opens “Why this ad?” inside the app, alongside Hide and Report.
+  It shows the advertiser and the request context for this placement, including device type and daily limits.
+  Use only fixed screen and placement names suitable for display. Never send a person's name, account ID,
+  search query or other private information as a screen name. Recheck the explanation whenever selection inputs change.
 - **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, but only `TapCactusAdCard` reports views
   and opens the counted link. Always show the label.
 - **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
