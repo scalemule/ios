@@ -70,8 +70,8 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
                         space: String, screen: String) async -> TapCactusPresentation? {
         guard let ad = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled,
               !ads.isEnough(of: ad), !ad.button.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              (ad.video != nil) == (requested == .video) else { return nil }
-        let format = requested ?? (ad.picture == nil ? .compact : .illustrated)
+              ads.permitted(), (requested == nil || (ad.video != nil) == (requested == .video)) else { return nil }
+        let format = requested ?? (ad.video != nil ? .video : (ad.picture == nil ? .compact : .illustrated))
         // A text-only layout may not silently drop an advertiser's required illustration.
         if (format == .compact || format == .banner) && ad.picture != nil { return nil }
         async let picture = decode(ad.picture, client: ads, size: 1280)
@@ -99,18 +99,18 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
     }
 
     func report(_ event: TapCactus.Event) {
-        guard let (client, ad) = delivery, !proof else { return }
+        guard let (client, ad) = delivery, !proof, client.permitted() else { return }
         let name = event == .shown ? "shown" : "viewed"
         guard reported.insert(name).inserted else { return }
         Task { await client.report(event, of: ad, showing: id) }
     }
 
     func visit(place: Place, open: @escaping (URL) -> Void) {
-        guard !opened, let (client, ad) = delivery, !proof else { return }
+        guard !opened, let (client, ad) = delivery, !proof, client.permitted() else { return }
         opened = true
         report(.shown)
         let url = client.address(of: ad, showing: id)
-        switch ad.store.map({ StoreSheet.show($0, above: place, failed: { open(url) }) }) ?? .unavailable {
+        switch ad.store.map({ StoreSheet.show($0, above: place, failed: { if client.permitted() { open(url) } }) }) ?? .unavailable {
         case .opened: Task { await client.tapped(url) }
         case .alreadyOpen: opened = false
         case .unavailable: open(url)

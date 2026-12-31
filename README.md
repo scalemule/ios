@@ -1132,7 +1132,11 @@ The standard network-only integration below still takes just a public property I
 ```swift
 let slot = TapCactusSlot(publishableKey: key, flag: flagKey, placement: screen,
                          artworkHosts: approvedHosts)
-let fill = await slot.load(reusing: previous) { publisherAllowsHouseCounts }
+let fill = await slot.load(
+    reusing: previous,
+    allowNetwork: { publisherAllowsThisGrant() },
+    allowHouseCounts: { publisherAllowsHouseCounts() }
+)
 ```
 
 Render a non-nil fill with its ID as the SwiftUI identity. Use
@@ -1143,23 +1147,32 @@ Recheck on entry and foregrounding. On a visible screen, wait `fill.refreshDelay
 Never insert a placeholder or fall back from failed network delivery to a house ad.
 
 Set the global default to `{"version":1,"mode":"off"}`. A production override
-has version 1, bundle ID in `bundle`, the declared `placement` and one mode.
+has a version, bundle ID in `bundle`, the declared `placement` and one mode.
 Disable the flag for an immediate server stop. An already visible card goes away
 on the next check. Disabled evaluations are rejected even when they still include
 the last override. Scope the flag to this app and placement and do not send user attributes.
 
-* `house` requires a reviewed, unpaid App Store card under `house`. Supply
+* Version 1 `house` requires a reviewed, unpaid App Store card under `house`. Supply
   `id`, `creative` (lowercase alphanumeric, hyphen or underscore, at most 64 characters),
   `advertiser`, `title`, `message`, numeric `storeID`, `explanation`, and a versioned
   `image` URL. HTTPS, approved host, no redirects or query, square PNG, JPEG or
   WebP, 76–4096 pixels and at most 1 MiB. Keep the campaign ID stable across
   edits so a user's hide survives a creative change. There is no auction or billing.
-* `network` takes a reviewed TapCactus app property UUID in `property` and
-  `space` equal to `feed_card`. A fresh request goes to the TapCactus planner.
-  The server controls inventory. Only text and illustrated inline cards qualify.
-  The existing TapCactus delivery report, complaint and click handling apply.
-  Verify publisher grants, policies, privacy disclosures, readiness and inventory
-  before enabling this mode. A flag cannot register a publisher or grant access.
+* Version 2 `network` requires `measure: true`, the reviewed TapCactus iOS
+  property UUID in `property` and `space` equal to `feed_card`. The planner can
+  select a text, illustrated or video card. Disable the flag before a rollout
+  if older clients must stop showing the previous card. They reject version 2.
+  The original house-only overload does not request network inventory.
+  An optional approved `house` card can appear when the network permission
+  is absent. A failed or empty planner response removes the slot.
+* Capture the local permission grant at the start of the task. Check that the
+  same grant is still valid in both closures. When a choice changes, cancel
+  the task, discard saved fills and start over. The grant stays on the phone.
+  Keep a user's gameplay analytics preference independent of ad reporting.
+  In debug or simulator builds, set `TAPCACTUS_TEST_DEVICE` to a registered
+  test code for a preview. Those builds reject commercial responses.
+* Verify publisher access, destination policies, privacy disclosures and
+  inventory before enabling network delivery. A flag cannot register an app.
 * `off`, no response, invalid content, an unavailable image or no inventory render nothing.
 
 For a house card, `measure: true` and host permission are both required.

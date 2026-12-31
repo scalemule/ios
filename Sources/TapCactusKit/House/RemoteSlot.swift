@@ -42,13 +42,15 @@ public struct TapCactusSlot: Sendable {
               r.data.flag_key == flag, r.data.environment == "production",
               ["default", "rule_match", "variant"].contains(r.data.reason) else { return nil }
         let d = r.data.value
-        guard d.version == 1, d.bundle == bundle, d.placement == space else { return nil }
+        guard d.bundle == bundle, d.placement == space else { return nil }
         switch d.mode {
         case "house":
-            guard d.property == nil, d.space == nil, let ad = d.house,
+            guard d.version == 1, d.property == nil, d.space == nil, let ad = d.house,
                   ad.approved(hosts: artworkHosts) else { return nil }
         case "network":
-            guard d.house == nil, d.space == "feed_card", let id = d.property,
+            // Version 2 is deliberately unreadable by older builds without the permission gate.
+            guard d.version == 2, d.measure == true, d.space == "feed_card", let id = d.property,
+                  d.house?.approved(hosts: artworkHosts) ?? true,
                   UUID(uuidString: id) != nil else { return nil }
         default: return nil
         }
@@ -115,8 +117,31 @@ public struct TapCactusSlot: Sendable {
     /// Refresh without counting a second delivery when the server renews the same decision.
     @MainActor public func load(reusing previous: TapCactusFill? = nil,
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
+        await load(reusing: previous, allowNetwork: { false }, allowHouseCounts: allowHouseCounts)
+    }
+
+    @MainActor public func load(reusing previous: TapCactusFill? = nil,
+                                allowNetwork: @escaping @MainActor @Sendable () -> Bool,
+                                allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
         guard let d = await current(), !Task.isCancelled else { return nil }
-        if d.mode == "house", let previous, previous.flag == flag,
+        if d.mode == "network", allowNetwork() {
+            guard let next = await network(d, permitted: allowNetwork), allowNetwork(), !Task.isCancelled else { return nil }
+            // Recheck inventory and pauses on each refresh. Rotating the delivery token
+            // alone cannot turn the card already on screen into another paid showing.
+            if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
+               case .network(let old) = previous.content, let (client, first) = old.delivery,
+               client.permitted(), case .network(let fresh) = next.content, let (_, second) = fresh.delivery,
+               first.isTest == second.isTest, first.limit == second.limit,
+               first.store?.item == second.store?.item, first.store?.source == second.store?.source,
+               first.advertiser == second.advertiser, first.headline == second.headline, first.text == second.text,
+               first.button == second.button, first.label == second.label, first.about == second.about,
+               first.picture == second.picture, first.logo == second.logo, first.video == second.video {
+                return previous
+            }
+            return next
+        }
+        // Unmeasured visitors can receive a reviewed first-party card. No paid request.
+        if let previous, case .house = previous.content, previous.flag == flag,
            previous.decision == d, !previous.hidden { return previous }
         if let ad = d.house, let url = ad.destination, let art = URL(string: ad.image) {
             let suppression = "tapcactus.house.hidden.\(space).\(ad.id)"
@@ -125,14 +150,24 @@ public struct TapCactusSlot: Sendable {
                   !UserDefaults.standard.bool(forKey: suppression) else { return nil }
             let item = TapCactusHousePresentation(ad: ad, image: image, url: url) { name in
                 guard d.measure == true, allowHouseCounts() else { return }
-                Task { await count(name, ad: ad) }
+                Task { if allowHouseCounts() { await count(name, ad: ad) } }
             }
             return TapCactusFill(.house(item), decision: d, flag: flag, suppression: suppression)
         }
+        return nil
+    }
+
+    @MainActor private func network(_ d: Decision, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+        var test: String?
+        #if DEBUG || targetEnvironment(simulator)
+        // No developer build, UI test or simulator may consume commercial inventory.
+        guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { return nil }
+        test = token
+        #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, permitted: permitted),
                                                               space: code, screen: space),
-              let (_, ad) = item.delivery, !item.proof, !Task.isCancelled else { return nil }
+              let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.
         let stable = ad.limit?.ad ?? (ad.advertiser + "\n" + ad.headline)
         let hash = SHA256.hash(data: Data(stable.utf8)).map { String(format: "%02x", $0) }.joined()

@@ -27,6 +27,8 @@ public final class TapCactus: @unchecked Sendable {
 
     var publisherScope: String? { app.map { base.absoluteString + "/" + $0.uuidString } }
     var isTesting: Bool { testing != nil }
+    typealias Permission = @MainActor @Sendable () -> Bool
+    let permitted: Permission
     private let app: UUID?
     private let base: URL
     private let session: URLSession
@@ -61,7 +63,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    private convenience init(app: String, testing: String?, base: URL) {
+    convenience init(app: String, testing: String?, base: URL, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -69,10 +71,11 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain))
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, permitted: @escaping Permission = { true }) {
+        self.permitted = permitted
         self.retries = retries
         self.app = UUID(uuidString: app)
         self.seen = seen ?? SeenToday(file: SeenToday.file(of: self.app, network: base))
@@ -90,6 +93,7 @@ public final class TapCactus: @unchecked Sendable {
     /// shown twice on it.
     public func ads(for spaces: [String], screen: String) async -> [String: TapCactusAd] {
         guard let app, !spaces.isEmpty else { return [:] }
+        guard !Task.isCancelled, await permitted() else { return [:] }
         let system = await Self.system()
         let requested = Array(Set(spaces)).sorted()
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
@@ -118,6 +122,7 @@ public final class TapCactus: @unchecked Sendable {
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
         for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard !Task.isCancelled, await permitted() else { return }
             let (status, _) = await send("api/v1/app/seen", [
                 "app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "space": ad.space,
                 "event": event.rawValue, "showing": showing.uuidString.lowercased(),
@@ -151,6 +156,7 @@ public final class TapCactus: @unchecked Sendable {
         guard testing == nil else { return }
         for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard !Task.isCancelled, await permitted() else { return }
             var request = URLRequest(url: address)
             for (name, value) in ["Mode": "navigate", "Dest": "document", "Site": "none", "User": "?1"] { request.setValue(value, forHTTPHeaderField: "Sec-Fetch-" + name) }
             guard let (_, response) = try? await session.data(for: request, delegate: OneStep(site: base)), let status = (response as? HTTPURLResponse)?.statusCode else { continue }
