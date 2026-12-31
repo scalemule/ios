@@ -79,6 +79,7 @@ private struct Card: View {
     let enough: () -> Void
     @State private var showing = UUID()
     @State private var complaint: Said?
+    @State private var showingDetails = false
     @State private var began = false
     @State private var place = Place()
     @Environment(\.openURL) private var openURL
@@ -117,6 +118,7 @@ private struct Card: View {
         .padding(14)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(uiColor: .separator)))
+        .sheet(isPresented: $showingDetails) { AdDetails(ad: ad) }
         .background(Watcher(key: ad.id, place: place) { event in
             if event == .shown, ads.isEnough(of: ad) { return enough() }
             let showing = showing
@@ -161,6 +163,7 @@ private struct Card: View {
     private var menu: some View {
         Menu {
             Section(ad.about.isEmpty ? "Ad by \(ad.advertiser), through TapCactus" : ad.about) {
+                Button("Why this ad?") { showingDetails = true }
                 Button("Hide this ad", action: hide)
             }
             if complaint == .sent {
@@ -168,7 +171,7 @@ private struct Card: View {
             } else {
                 if complaint == .failed { Text("Your report was not sent. Please try again.") }
                 Menu("Report this ad") {
-                    ForEach([(TapCactus.Complaint.inappropriate, "It is offensive"), (.misleading, "It is misleading"), (.broken, "It does not work"), (.tooOften, "I see it too often")], id: \.0) { reason, words in
+                    ForEach([(TapCactus.Complaint.inappropriate, "Inappropriate content or age rating"), (.misleading, "It is misleading"), (.broken, "It does not work"), (.tooOften, "I see it too often")], id: \.0) { reason, words in
                         Button(words) { Task { complaint = await ads.complain(about: ad, because: reason) ? .sent : .failed } }
                     }
                 }
@@ -184,6 +187,60 @@ private struct Card: View {
 
     private var spoken: String {
         [ad.label, ad.advertiser, ad.headline, ad.text, ad.button].filter { !$0.isEmpty }.map { $0.last.map { ".!?…".contains($0) } == true ? $0 : $0 + "." }.joined(separator: " ")
+    }
+}
+
+// The explanation belongs to this impression. It never opens a destination,
+// requests another ad or records a click.
+private struct AdDetails: View {
+    let ad: TapCactusAd
+    @Environment(\.dismiss) private var dismiss
+
+    private var device: String {
+        switch ad.context.system {
+        case "ipad": return "iPad"
+        case "iphone": return "iPhone"
+        default: return "Other"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Advertiser") {
+                    Text(verbatim: ad.advertiser).font(.headline)
+                    if !ad.about.isEmpty { Text(verbatim: ad.about) }
+                    if ad.isTest { Text("This is a test ad.") }
+                }
+                Section("How this ad was selected") {
+                    Text("TapCactus matches ads to the app, available ad spaces and device type. This request included the following information.")
+                    LabeledContent("App", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                                   ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "This app")
+                    LabeledContent("Screen", value: ad.context.screen)
+                    LabeledContent("Ad space", value: ad.space)
+                    if ad.context.spaces.count > 1 {
+                        LabeledContent("Other spaces requested", value: ad.context.spaces.filter { $0 != ad.space }.joined(separator: ", "))
+                    }
+                    LabeledContent("Device type", value: device)
+                }
+                if !ad.isTest && (ad.limit != nil || ad.context.excludedAds > 0) {
+                    Section("Daily limits") {
+                        if let limit = ad.limit {
+                            LabeledContent("Daily limit for this ad", value: String(limit.aDay))
+                        }
+                        if ad.context.excludedAds > 0 {
+                            Text("This device sent the IDs of ads that reached their daily limit so TapCactus could skip them.")
+                            LabeledContent("Ads excluded", value: String(ad.context.excludedAds))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Why this ad?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
     }
 }
 

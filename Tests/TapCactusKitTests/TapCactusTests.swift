@@ -55,11 +55,26 @@ final class TapCactusTests: XCTestCase {
         XCTAssertEqual(found["feed_card"]?.text, "")
         XCTAssertEqual(found["feed_card"]?.about, "Made by the owner of this app.")
         XCTAssertEqual(found["feed_card"]?.isTest, false)
+        XCTAssertEqual(found["feed_card"]?.context.screen, "feed")
+        XCTAssertEqual(found["feed_card"]?.context.spaces, ["detail", "feed_card"])
+        XCTAssertEqual(found["feed_card"]?.context.excludedAds, 0)
+        XCTAssertEqual(found["feed_card"]?.context.system, Wire.sent.first?.1["system"] as? String)
         XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads"])
         XCTAssertEqual(Set(Wire.sent[0].1.keys), ["app", "spaces", "screen", "system"])
         XCTAssertEqual(Wire.sent[0].1["spaces"] as? [String], ["detail", "feed_card"])
         XCTAssertEqual(Wire.sent[0].1["app"] as? String, app.lowercased())
         XCTAssertTrue(["iphone", "ipad", "other"].contains(Wire.sent[0].1["system"] as? String))
+    }
+
+    func testSelectionDetailsStayWithTheOriginalCard() async throws {
+        let ads = kit()
+        let response = "{\"ads\":{\"feed_card\":\(item())}}"
+        Wire.answer = { _, _ in (200, response) }
+        let first = await ads.ads(for: ["feed_card"], screen: "results")
+        let second = await ads.ads(for: ["feed_card"], screen: "home")
+        XCTAssertEqual(first["feed_card"]?.context.screen, "results")
+        XCTAssertEqual(second["feed_card"]?.context.screen, "home")
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads", "/api/v1/app/ads"])
     }
 
     func testAnAdForAnotherAppCarriesWhatApplesSheetTakes() async throws {
@@ -116,7 +131,8 @@ final class TapCactusTests: XCTestCase {
             // An ad another screen got earlier is not drawn any more either.
             XCTAssertEqual(ads.isEnough(of: ad), turn == 2)
         }
-        _ = await ads.ads(for: ["feed_card"], screen: "feed")
+        let afterLimit = await ads.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertEqual(afterLimit["feed_card"]?.context.excludedAds, 1)
         XCTAssertEqual(Wire.sent.last?.1["seen_enough"] as? [String], [name])
         // Another `TapCactus` of the same app, or the app opened again, knows it too. The next day it starts over.
         XCTAssertEqual(SeenToday(file: file) { day }.enough(), [name])
