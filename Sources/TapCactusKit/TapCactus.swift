@@ -29,11 +29,13 @@ public final class TapCactus: @unchecked Sendable {
         case video75 = "video_75", videoComplete = "video_complete", videoError = "video_error"
     }
     let observer: TapCactusObserver?
+    private let revenue: TapCactusRevenueObserver?
+    @MainActor private var reportedShowings: Set<UUID> = []
     private let topics: Set<TapCactusTopic>
 
     public convenience init(app: String, testing: String? = nil, topics: Set<TapCactusTopic> = [],
-                            observer: TapCactusObserver? = nil, allowed: @escaping @MainActor @Sendable () -> Bool) {
-        self.init(app: app, testing: testing, base: Self.site, topics: topics, observer: observer, permitted: allowed)
+                            observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, allowed: @escaping @MainActor @Sendable () -> Bool) {
+        self.init(app: app, testing: testing, base: Self.site, topics: topics, observer: observer, onRevenue: onRevenue, permitted: allowed)
     }
 
     var publisherScope: String? { app.map { base.absoluteString + "/" + $0.uuidString } }
@@ -74,7 +76,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    convenience init(app: String, testing: String?, base: URL, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, permitted: @escaping Permission = { true }) {
+    convenience init(app: String, testing: String?, base: URL, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -82,11 +84,12 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), topics: topics, observer: observer, permitted: permitted)
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, permitted: @escaping Permission = { true }) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         self.observer = observer
+        self.revenue = onRevenue
         self.topics = topics
         self.permitted = permitted
         self.retries = retries
@@ -152,14 +155,20 @@ public final class TapCactus: @unchecked Sendable {
         for wait in video ? Array(retries.prefix(1)) : retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard !Task.isCancelled, await permitted() else { return }
-            let (status, _) = await send("api/v1/app/seen", [
+            var fields: [String: Any] = [
                 "app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "space": ad.space,
                 "event": event.rawValue, "showing": showing.uuidString.lowercased(),
-            ])
+            ]
+            if event == .viewed, revenue != nil { fields["estimate"] = true }
+            let (status, data) = await send("api/v1/app/seen", fields)
             finalStatus = status
             guard await permitted() else { return }
             if let status, (200..<300).contains(status) {
                 await observer?(.accepted(event: event.rawValue))
+                if event == .viewed, status == 200, revenue != nil, let data,
+                   let value = TapCactusViewRevenue(data: data, delivery: ad.id, showing: showing, space: ad.space) {
+                    await notify(value)
+                }
                 return
             }
             if let status, status != 429, status < 500 { break }
@@ -167,6 +176,14 @@ public final class TapCactus: @unchecked Sendable {
         if !Task.isCancelled, await permitted() {
             await observer?(.rejected(event: event.rawValue, status: finalStatus))
         }
+    }
+
+    @MainActor private func notify(_ value: TapCactusViewRevenue) {
+        // Bounded to an app session. Fail closed instead of evicting a showing
+        // and treating delayed redelivery as new revenue.
+        guard !Task.isCancelled, permitted(), reportedShowings.count < 8192,
+              reportedShowings.insert(value.showingID).inserted else { return }
+        revenue?(value)
     }
 
     /// Tells TapCactus that a person found something wrong with an ad.
@@ -214,7 +231,10 @@ public final class TapCactus: @unchecked Sendable {
 
     /// The bytes of a picture, over the same session as the rest: nothing is written to the phone.
     func picture(_ url: URL) async -> Data? {
-        guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 10_000_000 else { return nil }
+        guard !Task.isCancelled, await permitted(),
+              let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 10_000_000,
+              !Task.isCancelled, await permitted() else { return nil }
         return data
     }
 

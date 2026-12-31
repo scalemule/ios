@@ -13,11 +13,13 @@ public struct TapCactusSlot: Sendable {
     let artworkHosts: Set<String>
     let topics: Set<TapCactusTopic>
     let observer: TapCactusObserver?
+    private let onRevenue: TapCactusRevenueObserver?
 
     public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>,
-                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil) {
+                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil) {
         self.topics = topics
         self.observer = observer
+        self.onRevenue = onRevenue
         key = publishableKey
         self.flag = flag
         space = placement
@@ -171,7 +173,7 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics, observer: observer, permitted: permitted),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.

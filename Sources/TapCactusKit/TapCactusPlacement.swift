@@ -77,7 +77,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
         async let picture = decode(ad.picture, client: ads, size: 1280)
         async let logo = decode(ad.logo, client: ads, size: 192)
         let (art, icon) = await (picture, logo)
-        guard !Task.isCancelled, ad.picture == nil || art != nil, ad.logo == nil || icon != nil,
+        guard !Task.isCancelled, ads.permitted(), ad.picture == nil || art != nil, ad.logo == nil || icon != nil,
               complete(format, art: art, icon: icon, video: ad.video?.url) else { return nil }
         let ratio = ad.video.map { CGFloat($0.width) / CGFloat($0.height) } ?? 1
         guard (0.4...3).contains(ratio) else { return nil }
@@ -175,7 +175,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
     public func take() -> TapCactusPresentation? {
         let day = SeenToday.day()
         guard let ready = window.take(day: day) else { return nil }
-        if let (client, ad) = ready.delivery, client.isEnough(of: ad) { return nil }
+        if let (client, ad) = ready.delivery, !client.permitted() || client.isEnough(of: ad) { return nil }
         guard limit.reserve(day) else { return nil }
         return ready
     }
