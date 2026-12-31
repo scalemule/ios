@@ -1123,24 +1123,52 @@ The SDK handles credential strategy per-endpoint automatically.
 
 MIT
 
-## Unpaid promotions for another app by the same publisher
+## Server-managed inline placements
 
-Use the House sources of TapCactusKit for a nonbillable card delivered with the app.
-A publisher chooses one host bundle ID and one numeric App Store ID. Validate the
-bundled campaign against those independently supplied values. Put the illustration
-in the host asset catalog. Keep one TapCactusHousePlacement per placement, call
-prepare during a natural break and take once on navigation. Render TapCactusHouseCard
-and all its spacing only when take returns a presentation. Cancel on background or
-a change of day. Connect hide to placement.hide and remove the card. Route reports
-through publisher support and explain any information submitted with them.
+For a publisher using ScaleMule Flags, declare the placement once. Bind it to a
+JSON flag in the publisher's own project. Give the app only the publishable key.
+The standard network-only integration below still takes just a public property ID.
 
-The only outgoing link is a user-initiated App Store URL. Availability uses the
-local network path, an on-device daily limit and a local hide preference. No ad
-request, impression, redirect, attribution, bid or billed event is generated.
-This placement is never an automatic fallback for a failed paid campaign.
-The full SDK manifest below covers network placements too. A package shipping
-only the House sources needs the app-local UserDefaults declaration for hide
-preferences and has no ad event collection.
+```swift
+let slot = TapCactusSlot(publishableKey: key, flag: flagKey, placement: screen,
+                         artworkHosts: approvedHosts)
+let fill = await slot.load(reusing: previous) { publisherAllowsHouseCounts }
+```
+
+Render a non-nil fill with its ID as the SwiftUI identity. Use
+`TapCactusHouseCard` for `.house` and `TapCactusPlacementView` for `.network`.
+Call `fill.hide()` when requested, dismiss the card and provide a report path.
+Recheck on entry and foregrounding. On a visible screen, wait `fill.refreshDelay`
+(30–60 seconds) or 60 seconds for no fill. Cancel the task when leaving.
+Never insert a placeholder or fall back from failed network delivery to a house ad.
+
+Set the global default to `{"version":1,"mode":"off"}`. A production override
+has version 1, bundle ID in `bundle`, the declared `placement` and one mode.
+Disable the flag for an immediate server stop. An already visible card goes away
+on the next check. Disabled evaluations are rejected even when they still include
+the last override. Scope the flag to this app and placement and do not send user attributes.
+
+* `house` requires a reviewed, unpaid App Store card under `house`. Supply
+  `id`, `creative` (lowercase alphanumeric, hyphen or underscore, at most 64 characters),
+  `advertiser`, `title`, `message`, numeric `storeID`, `explanation`, and a versioned
+  `image` URL. HTTPS, approved host, no redirects or query, square PNG, JPEG or
+  WebP, 76–4096 pixels and at most 1 MiB. Keep the campaign ID stable across
+  edits so a user's hide survives a creative change. There is no auction or billing.
+* `network` takes a reviewed TapCactus app property UUID in `property` and
+  `space` equal to `feed_card`. A fresh request goes to the TapCactus planner.
+  The server controls inventory. Only text and illustrated inline cards qualify.
+  The existing TapCactus delivery report, complaint and click handling apply.
+  Verify publisher grants, policies, privacy disclosures, readiness and inventory
+  before enabling this mode. A flag cannot register a publisher or grant access.
+* `off`, no response, invalid content, an unavailable image or no inventory render nothing.
+
+For a house card, `measure: true` and host permission are both required.
+ScaleMule Analytics custom metrics use `tapcactus_house_` followed by
+`shown`, `viewed`, `tap` or `hidden`. Debug and Simulator use `tapcactus_preview_`.
+The dimensions are placement, campaign and creative. No gameplay or identity fields.
+A view requires at least half of the card for a continuous second. Reusing an
+unchanged house fill avoids repeat counts. These counters are best effort,
+suitable for aggregate reporting, not billing or install attribution.
 
 ## Ads in an app (TapCactusKit)
 

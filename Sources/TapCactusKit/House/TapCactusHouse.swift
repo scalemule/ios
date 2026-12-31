@@ -1,110 +1,46 @@
 #if os(iOS)
 import SwiftUI
-import Network
 import UIKit
 
-/// A publisher's own App Store promotion. There is no auction, billing, tracking
-/// redirect, remote template, test inventory or fallback to a different campaign.
-public struct TapCactusHouseAd: Decodable, Identifiable, Sendable {
-    public let id, advertiser, title, message, image, explanation: String
+public struct TapCactusHouseAd: Decodable, Identifiable, Equatable, Sendable {
+    public let id, creative, advertiser, title, message, image, explanation: String
     public let storeID: UInt64
-    public let enabled: Bool
-    public let hostBundleID: String
-
     public var destination: URL? {
         guard storeID > 0 else { return nil }
         return URL(string: "https://apps.apple.com/app/id\(storeID)")
     }
 
-    public func approved(for host: String, store: UInt64) -> Bool {
-        enabled && host == hostBundleID && storeID == store && destination != nil &&
-        [id, advertiser, title, message, image, explanation].allSatisfy {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        } && id.count <= 64 && title.count <= 45 && message.count <= 125
+    func approved(hosts: Set<String>) -> Bool {
+        guard destination != nil, let url = URLComponents(string: image), url.scheme == "https",
+              let host = url.host, hosts.contains(host), url.user == nil, url.password == nil,
+              url.port == nil, url.query == nil, url.fragment == nil, image.count <= 512 else { return false }
+        return [id, creative].allSatisfy { !$0.isEmpty && $0.count <= 64 &&
+            $0.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
+        } && [advertiser, title, message, explanation].allSatisfy {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            $0.rangeOfCharacter(from: .controlCharacters) == nil
+        } && advertiser.count <= 60 && title.count <= 45 && message.count <= 125 && explanation.count <= 500
     }
 }
 
-@MainActor public struct TapCactusHousePresentation {
+@MainActor public final class TapCactusHousePresentation {
     public let ad: TapCactusHouseAd
     fileprivate let image: UIImage
     fileprivate let url: URL
-}
-
-/// Scoped to the app process. A prepared result can be consumed only once,
-/// before the next screen is drawn. A slow, missing or offline result has no UI.
-@MainActor public final class TapCactusHousePlacement {
-    private let space: String
-    private let limit: PlacementLimit
-    private let window = PlacementWindow<TapCactusHousePresentation>()
-    private var monitor: NWPathMonitor?
-    private var expiry: Task<Void, Never>?
-    private var opportunity: UUID?
-    private var attempted = false
-
-    public init(space: String) {
-        self.space = space
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first?.appendingPathComponent("TapCactusPlacementLimits", isDirectory: true)
-        limit = PlacementLimit(directory: directory, scope: "house/" + space, testing: false)
+    fileprivate let id = UUID()
+    fileprivate let place = Place()
+    private let event: (String) -> Void
+    private var sent = Set<String>()
+    init(ad: TapCactusHouseAd, image: UIImage, url: URL, event: @escaping (String) -> Void) {
+        self.ad = ad
+        self.image = image
+        self.url = url
+        self.event = event
     }
-
-    public func prepare(_ ad: TapCactusHouseAd, allowedStoreID: UInt64, day: Int, bundle: Bundle = .main) {
-        guard !attempted, !space.isEmpty, let host = bundle.bundleIdentifier,
-              ad.approved(for: host, store: allowedStoreID),
-              !hidden(ad), limit.available(String(day)), let url = ad.destination else { return }
-        attempted = true
-        let started = ContinuousClock.now
-        let token = UUID()
-        opportunity = token
-        let path = NWPathMonitor()
-        monitor = path
-        expiry = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
-            if self?.opportunity == token { self?.cancel() }
-        }
-        path.pathUpdateHandler = { [weak self] current in
-            let online = current.status == .satisfied
-            Task { @MainActor [weak self] in
-                guard let self, self.opportunity == token else { return }
-                self.stopMonitoring()
-                guard online, let image = UIImage(named: ad.image, in: bundle, compatibleWith: nil) else { return }
-                self.window.begin(day: String(day), budget: .milliseconds(600) - (ContinuousClock.now - started)) {
-                    TapCactusHousePresentation(ad: ad, image: image, url: url)
-                }
-            }
-        }
-        path.start(queue: .main)
+    func record(_ name: String) {
+        if name != "shown" { record("shown") }
+        if sent.insert(name).inserted { event(name) }
     }
-
-    public func take(day: Int) -> TapCactusHousePresentation? {
-        defer { cancel() }
-        guard let ready = window.take(day: String(day)), !hidden(ready.ad),
-              limit.reserve(String(day)) else { return nil }
-        return ready
-    }
-
-    public func hide(_ ad: TapCactusHouseAd) {
-        cancel()
-        UserDefaults.standard.set(true, forKey: suppressionKey(ad))
-    }
-    public func hidden(_ ad: TapCactusHouseAd) -> Bool {
-        UserDefaults.standard.bool(forKey: suppressionKey(ad))
-    }
-    private func suppressionKey(_ ad: TapCactusHouseAd) -> String {
-        "tapcactus.house.hidden.\(space).\(ad.id)"
-    }
-    public func cancel() {
-        stopMonitoring()
-        window.cancel()
-    }
-    private func stopMonitoring() {
-        opportunity = nil
-        expiry?.cancel()
-        expiry = nil
-        monitor?.cancel()
-        monitor = nil
-    }
-    deinit { monitor?.cancel(); expiry?.cancel() }
 }
 
 @MainActor public struct TapCactusHouseCard: View {
@@ -156,6 +92,7 @@ public struct TapCactusHouseAd: Decodable, Identifiable, Sendable {
             if typeSize.isAccessibilitySize { VStack(alignment: .leading, spacing: 10) { creative } }
             else { HStack(spacing: 14) { creative } }
             Button {
+                item.record("tap")
                 openURL(item.url) { opened in unavailable = !opened }
             } label: {
                 HStack {
@@ -173,6 +110,7 @@ public struct TapCactusHouseAd: Decodable, Identifiable, Sendable {
         .padding(.horizontal, 14).padding(.bottom, 14).foregroundStyle(Color.primary)
         .background(RoundedRectangle(cornerRadius: 18).fill(Color(uiColor: .secondarySystemGroupedBackground)))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.secondary.opacity(0.22)).allowsHitTesting(false))
+        .background(Watcher(key: item.id, place: item.place) { item.record($0.rawValue) })
         .accessibilityElement(children: .contain)
         .sheet(isPresented: $why) {
             NavigationStack {

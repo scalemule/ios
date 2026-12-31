@@ -66,11 +66,12 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
         }
     }
 
-    static func prepare(_ format: TapCactusFormat, ads: TapCactus,
+    static func prepare(_ requested: TapCactusFormat?, ads: TapCactus,
                         space: String, screen: String) async -> TapCactusPresentation? {
         guard let ad = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled,
               !ads.isEnough(of: ad), !ad.button.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              (ad.video != nil) == (format == .video) else { return nil }
+              (ad.video != nil) == (requested == .video) else { return nil }
+        let format = requested ?? (ad.picture == nil ? .compact : .illustrated)
         // A text-only layout may not silently drop an advertiser's required illustration.
         if (format == .compact || format == .banner) && ad.picture != nil { return nil }
         async let picture = decode(ad.picture, client: ads, size: 1280)
