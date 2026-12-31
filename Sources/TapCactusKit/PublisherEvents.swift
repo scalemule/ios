@@ -43,3 +43,38 @@ struct VideoProgress {
         return started ? [.videoComplete] : []
     }
 }
+
+/// A network list-rate estimate in millionths of a US dollar. Settlement can
+/// change after invalid traffic checks, budget caps and refunds. Use the
+/// publisher statement for accounting. This can never authorize a reward.
+public struct TapCactusViewRevenue: Sendable, Equatable {
+    public let deliveryID: UUID
+    public let showingID: UUID
+    public let placement: String
+    public let micros: UInt64
+    public let currency = "USD"
+    public let precision = "estimated"
+
+    private struct Receipt: Decodable {
+        let delivery_id: UUID
+        let showing_id: UUID
+        let micros: UInt64
+        let currency: String
+        let basis: String
+        let precision: String
+    }
+
+    init?(data: Data, delivery: UUID, showing: UUID, space: String) {
+        guard let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+              receipt.delivery_id == delivery, receipt.showing_id == showing,
+              receipt.currency == "USD", receipt.basis == "view_list_rate",
+              receipt.precision == "estimated", (1...1_000_000).contains(receipt.micros)
+        else { return nil }
+        deliveryID = delivery
+        showingID = showing
+        placement = space
+        micros = receipt.micros
+    }
+}
+
+public typealias TapCactusRevenueObserver = @MainActor @Sendable (TapCactusViewRevenue) -> Void

@@ -1599,3 +1599,39 @@ HTTP failure and accepted or rejected reports. Keep diagnostics local.
 An accepted report only indicates transport success. Ads verifies billable
 events separately. For a live video the player reports start, quarters,
 completion and playback failure once per showing. Test ads do not report.
+
+### Optional full-screen spaces and estimated view revenue
+
+Use a separate reviewed space named `interstitial` between activities or
+`app_open` on a returning visitor's existing loading screen. Each uses the
+native app feed creative contract. Neither name is created by default. A
+`feed_card` response cannot take over the screen. Do not call these methods
+on first launch, during gameplay or after normal content is visible.
+
+Keep the instance on the main actor while the host prepares its own transition.
+Use `load(video: true)` for a video with an approved poster. Call `show`
+once at the permitted break and continue immediately if it returns false.
+A loaded ad expires after 30 seconds. Cancel on navigation or withdrawal.
+
+```swift
+let interstitial = TapCactusFullScreen(client: ads, kind: .interstitial, screen: "results")
+interstitial.load()
+// On the later transition, from the visible view controller
+if !interstitial.show(from: host, during: .betweenActivities,
+                      onReportFailure: showReportError, onDismiss: continueToMenu) {
+    continueToMenu()
+}
+```
+
+The close button and accessibility escape are always available. The same
+native creative, frequency limits, report menu and original destination
+remain in use. No reward or click is issued for closing.
+
+Pass `onRevenue` to the consent-aware client or managed slot to receive a
+`TapCactusViewRevenue` after an accepted view. The amount is a provisional
+publisher list-rate estimate in millionths of USD. Deduplicate downstream by
+showing ID. A client suppresses repeats and stops sending callbacks once its
+8,192-entry session limit is reached. Missing estimates are unknown. Never
+issue a reward, bill, or payout using this value. The publisher statement
+includes corrections and takes precedence. Test devices, owned placements,
+click orders and install orders have no view estimate.
