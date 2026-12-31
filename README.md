@@ -1123,6 +1123,66 @@ The SDK handles credential strategy per-endpoint automatically.
 
 MIT
 
+## Server-managed inline placements
+
+For a publisher using ScaleMule Flags, declare the placement once. Bind it to a
+JSON flag in the publisher's own project. Give the app only the publishable key.
+The standard network-only integration below still takes just a public property ID.
+
+```swift
+let slot = TapCactusSlot(publishableKey: key, flag: flagKey, placement: screen,
+                         artworkHosts: approvedHosts)
+let fill = await slot.load(
+    reusing: previous,
+    allowNetwork: { publisherAllowsThisGrant() },
+    allowHouseCounts: { publisherAllowsHouseCounts() }
+)
+```
+
+Render a non-nil fill with its ID as the SwiftUI identity. Use
+`TapCactusHouseCard` for `.house` and `TapCactusPlacementView` for `.network`.
+Call `fill.hide()` when requested, dismiss the card and provide a report path.
+Recheck on entry and foregrounding. On a visible screen, wait `fill.refreshDelay`
+(30–60 seconds) or 60 seconds for no fill. Cancel the task when leaving.
+Never insert a placeholder or fall back from failed network delivery to a house ad.
+
+Set the global default to `{"version":1,"mode":"off"}`. A production override
+has a version, bundle ID in `bundle`, the declared `placement` and one mode.
+Disable the flag for an immediate server stop. An already visible card goes away
+on the next check. Disabled evaluations are rejected even when they still include
+the last override. Scope the flag to this app and placement and do not send user attributes.
+
+* Version 1 `house` requires a reviewed, unpaid App Store card under `house`. Supply
+  `id`, `creative` (lowercase alphanumeric, hyphen or underscore, at most 64 characters),
+  `advertiser`, `title`, `message`, numeric `storeID`, `explanation`, and a versioned
+  `image` URL. HTTPS, approved host, no redirects or query, square PNG, JPEG or
+  WebP, 76–4096 pixels and at most 1 MiB. Keep the campaign ID stable across
+  edits so a user's hide survives a creative change. There is no auction or billing.
+* Version 2 `network` requires `measure: true`, the reviewed TapCactus iOS
+  property UUID in `property` and `space` equal to `feed_card`. The planner can
+  select a text, illustrated or video card. Disable the flag before a rollout
+  if older clients must stop showing the previous card. They reject version 2.
+  The original house-only overload does not request network inventory.
+  An optional approved `house` card can appear when the network permission
+  is absent. A failed or empty planner response removes the slot.
+* Capture the local permission grant at the start of the task. Check that the
+  same grant is still valid in both closures. When a choice changes, cancel
+  the task, discard saved fills and start over. The grant stays on the phone.
+  Keep a user's gameplay analytics preference independent of ad reporting.
+  In debug or simulator builds, set `TAPCACTUS_TEST_DEVICE` to a registered
+  test code for a preview. Those builds reject commercial responses.
+* Verify publisher access, destination policies, privacy disclosures and
+  inventory before enabling network delivery. A flag cannot register an app.
+* `off`, no response, invalid content, an unavailable image or no inventory render nothing.
+
+For a house card, `measure: true` and host permission are both required.
+ScaleMule Analytics custom metrics use `tapcactus_house_` followed by
+`shown`, `viewed`, `tap` or `hidden`. Debug and Simulator use `tapcactus_preview_`.
+The dimensions are placement, campaign and creative. No gameplay or identity fields.
+A view requires at least half of the card for a continuous second. Reusing an
+unchanged house fill avoids repeat counts. These counters are best effort,
+suitable for aggregate reporting, not billing or install attribution.
+
 ## Ads in an app (TapCactusKit)
 
 `TapCactusKit` shows TapCactus ads in an app. It stands alone: it needs no ScaleMule account, API key or
@@ -1162,14 +1222,51 @@ ScrollView {
   asked for less motion or turned off videos that start by themselves, and never loads in Low Data Mode. Then, and when
   it cannot be played, the ad's picture shows instead; an ad with a video always has one. So that it does not stop the person's music, the kit sets the audio session to `.ambient` when the
   app has left it at the system's own `.soloAmbient`.
-- **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, but only `TapCactusAdCard` reports views
-  and opens the counted link. Always show the label.
+- **About this ad:** the card's menu opens “Why this ad?” inside the app, alongside Hide and Report.
+  It shows the advertiser and the request context for this placement, including device type and daily limits.
+  Use only fixed screen and placement names suitable for display. Never send a person's name, account ID,
+  search query or other private information as a screen name. Recheck the explanation whenever selection inputs change.
+- **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, and the SDK views `TapCactusAdCard` and
+  `TapCactusPlacementView` handle viewability and counted links. Always show the label.
 - **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
   to the ad, and says "TapCactusKit (iPhone)" in place of the app's version and the system's. No advertising id,
   device id, cookie or account, and no tracking permission is needed. For an ad limited to so many times a day for
   one person, the kit keeps the day's count in a small file among the app's caches, and names that ad in the next
   request so that it is left out; it says nothing about the person. Its privacy manifest declares Advertising Data, not linked and not used for tracking: say
   the same in the App Store privacy answers.
+
+### Preparing one placement for the next screen
+
+Use the standalone `TapCactusKit` product for SwiftUI. None of the other ScaleMule
+products require it. Choose a fixed placement at the publisher and keep the format
+under the app's control. A creative cannot turn a small slot into a popup.
+
+- Create one `TapCactusPlacement(client: ads, space: "today_after_puzzles", screen: "today")`
+  on the main actor during an eligible pause. Keep it in the view model.
+- Call `prepare(.compact)` or `prepare(.illustrated)` once. The preparation budget
+  defaults to 600 ms, with an upper bound of two seconds. A prepared ad expires after 30 seconds.
+- At navigation call `take()` synchronously. Render `TapCactusPlacementView` only
+  for a non-nil presentation. Put any spacing and dividers in that conditional too.
+  Do not wait, refresh, or insert a late answer. Cancel if the user leaves or backgrounds the app.
+- Removing the presentation on hide is the publisher's responsibility. Handle a failed
+  complaint using the publisher's support channel. Keep preview actions local.
+- A successful live take reserves one opportunity per app, origin and space for the
+  process and local day, even if nobody scrolls to it. Actual visibility is measured separately.
+  Keep the same presentation identity until removed and use `.id(item.id)` when swapping items.
+
+The other layouts are `.banner` for a short message, `.rectangle` for an article,
+`.feed` for larger art, `.app` for app discovery, `.video` for a muted, tap-to-play
+movie and `.offer` inside a publisher-opened `TapCactusOfferSheet`. The SDK requires
+media appropriate to the layout and does not convert an incompatible response into text.
+The current live app creative supports a logo and one main picture. A local preview can
+also show up to three screenshots. The separate `TapCactusRelevancePicker` writes a local
+selection only.
+
+For an offline walkthrough, use `TapCactusPresentation.preview` with bundled images and
+an optional file URL. It has no ad client and cannot open a counted link. To exercise timing,
+use `TapCactusPlacement(previewSpace:)` and call `preparePreview` with a closure returning
+that presentation. A configured test phone is a different mode that does reach the service.
+Replies missing the test flag are rejected on test phones.
 
 ## Digital gifting with StoreKit
 
@@ -1488,3 +1585,17 @@ instead of calling `AppleInstallAttribution.activated()`. Call `record(.open)`
 when active. Use `published()` for a successful publication or `record` with
 catalog, checkout and verified purchase for the gifts schema. Disable competing
 conversion-value writers. Updates carry only numeric and coarse values.
+
+### Screen topics and diagnostics
+
+Pass `topics: [.puzzles, .education]` to a client or slot for a puzzle screen.
+Use at most four topics that describe the content. Never derive them from a
+person's activity. Leave topics empty if the screen is general. A placement
+must still pass the publisher's current permission check.
+
+The optional `observer` closure runs on the main actor. It distinguishes a
+disabled slot, denied request, test/live mismatch, no fill, invalid response,
+HTTP failure and accepted or rejected reports. Keep diagnostics local.
+An accepted report only indicates transport success. Ads verifies billable
+events separately. For a live video the player reports start, quarters,
+completion and playback failure once per showing. Test ads do not report.

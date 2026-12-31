@@ -1,0 +1,239 @@
+#if os(iOS)
+import Foundation
+import UIKit
+import ImageIO
+import CryptoKit
+
+/// A publisher declares one inline space. The only allowed responses are a reviewed
+/// first-party App Store card, a registered network space, or no fill. No HTML or code.
+public struct TapCactusSlot: Sendable {
+    let key: String
+    let flag: String
+    let space: String
+    let artworkHosts: Set<String>
+    let topics: Set<TapCactusTopic>
+    let observer: TapCactusObserver?
+
+    public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>,
+                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil) {
+        self.topics = topics
+        self.observer = observer
+        key = publishableKey
+        self.flag = flag
+        space = placement
+        self.artworkHosts = artworkHosts
+    }
+
+    struct Response: Decodable {
+        let success: Bool
+        let data: Evaluation
+        struct Evaluation: Decodable {
+            let flag_key, reason, environment: String
+            let value: Decision
+        }
+    }
+
+    struct Decision: Decodable, Equatable {
+        let version: Int
+        let mode: String
+        let bundle, placement, property, space: String?
+        let house: TapCactusHouseAd?
+        let measure: Bool?
+        let refreshSeconds: Int?
+    }
+
+    func decision(_ data: Data, bundle: String) -> Decision? {
+        guard let r = try? JSONDecoder().decode(Response.self, from: data), r.success,
+              r.data.flag_key == flag, r.data.environment == "production",
+              ["default", "rule_match", "variant"].contains(r.data.reason) else { return nil }
+        let d = r.data.value
+        guard d.bundle == bundle, d.placement == space else { return nil }
+        switch d.mode {
+        case "house":
+            guard d.version == 1, d.property == nil, d.space == nil, let ad = d.house,
+                  ad.approved(hosts: artworkHosts) else { return nil }
+        case "network":
+            // Version 2 is deliberately unreadable by older builds without the permission gate.
+            guard d.version == 2, d.measure == true, d.space == "feed_card", let id = d.property,
+                  d.house?.approved(hosts: artworkHosts) ?? true,
+                  UUID(uuidString: id) != nil else { return nil }
+        default: return nil
+        }
+        return d
+    }
+
+    private func current() async -> Decision? {
+        guard !key.isEmpty, !space.isEmpty, !flag.isEmpty, let bundle = Bundle.main.bundleIdentifier,
+              let url = URL(string: "https://api.scalemule.com/v1/flags/evaluate") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["flag_key": flag, "environment": "production"])
+        guard let bytes = await SlotTransport.read(request, max: 16384, types: ["application/json"]) else { return nil }
+        return decision(bytes, bundle: bundle)
+    }
+
+    // House counters go to the publisher's ScaleMule Analytics project. Never attach
+    // product analytics identity, player state, a session, account credentials or a click token.
+    private func count(_ event: String, ad: TapCactusHouseAd) async {
+        guard ["shown", "viewed", "tap", "hidden"].contains(event),
+              let url = URL(string: "https://api.scalemule.com/v1/analytics/metrics") else { return }
+        #if DEBUG || targetEnvironment(simulator)
+        let prefix = "tapcactus_preview_"
+        #else
+        let prefix = "tapcactus_house_"
+        #endif
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let fields = ["placement": space, "campaign": ad.id, "creative": ad.creative]
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "metric_name": prefix + event, "value": 1, "dimensions": fields
+        ]) else { return }
+        request.httpBody = body
+        // Unbilled, best effort. Retrying an ambiguous acknowledgement could double count.
+        if await SlotTransport.read(request, max: 4096, types: ["application/json"]) == nil {
+            #if DEBUG
+            print("TapCactus could not deliver a preview count.")
+            #endif
+        }
+    }
+
+    private func thumbnail(_ url: URL) async -> UIImage? {
+        guard let data = await SlotTransport.read(URLRequest(url: url), max: 1_048_576,
+                                                   types: ["image/png", "image/jpeg", "image/webp"]),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width == height, (76...4096).contains(width),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 256,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    /// Refresh without counting a second delivery when the server renews the same decision.
+    @MainActor public func load(reusing previous: TapCactusFill? = nil,
+                                allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
+        await load(reusing: previous, allowNetwork: { false }, allowHouseCounts: allowHouseCounts)
+    }
+
+    @MainActor public func load(reusing previous: TapCactusFill? = nil,
+                                allowNetwork: @escaping @MainActor @Sendable () -> Bool,
+                                allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
+        guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
+        if d.mode == "network", allowNetwork() {
+            guard let next = await network(d, permitted: allowNetwork), allowNetwork(), !Task.isCancelled else { return nil }
+            // Recheck inventory and pauses on each refresh. Rotating the delivery token
+            // alone cannot turn the card already on screen into another paid showing.
+            if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
+               case .network(let old) = previous.content, let (client, first) = old.delivery,
+               client.permitted(), case .network(let fresh) = next.content, let (_, second) = fresh.delivery,
+               first.isTest == second.isTest, first.limit == second.limit,
+               first.store?.item == second.store?.item, first.store?.source == second.store?.source,
+               first.advertiser == second.advertiser, first.headline == second.headline, first.text == second.text,
+               first.button == second.button, first.label == second.label, first.about == second.about,
+               first.picture == second.picture, first.logo == second.logo, first.video == second.video {
+                return previous
+            }
+            return next
+        }
+        if d.mode == "network" { observer?(.suppressed) }
+        // Unmeasured visitors can receive a reviewed first-party card. No paid request.
+        if let previous, case .house = previous.content, previous.flag == flag,
+           previous.decision == d, !previous.hidden { return previous }
+        if let ad = d.house, let url = ad.destination, let art = URL(string: ad.image) {
+            let suppression = "tapcactus.house.hidden.\(space).\(ad.id)"
+            guard !UserDefaults.standard.bool(forKey: suppression),
+                  let image = await thumbnail(art), !Task.isCancelled,
+                  !UserDefaults.standard.bool(forKey: suppression) else { return nil }
+            let item = TapCactusHousePresentation(ad: ad, image: image, url: url) { name in
+                guard d.measure == true, allowHouseCounts() else { return }
+                Task { if allowHouseCounts() { await count(name, ad: ad) } }
+            }
+            return TapCactusFill(.house(item), decision: d, flag: flag, suppression: suppression)
+        }
+        return nil
+    }
+
+    @MainActor private func network(_ d: Decision, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+        var test: String?
+        #if DEBUG || targetEnvironment(simulator)
+        // No developer build, UI test or simulator may consume commercial inventory.
+        guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { observer?(.testMismatch); return nil }
+        test = token
+        #endif
+        guard let property = d.property, let code = d.space,
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics, observer: observer, permitted: permitted),
+                                                              space: code, screen: space),
+              let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
+        // A delivery id changes on every request. Suppress the underlying ad instead.
+        let stable = ad.limit?.ad ?? (ad.advertiser + "\n" + ad.headline)
+        let hash = SHA256.hash(data: Data(stable.utf8)).map { String(format: "%02x", $0) }.joined()
+        let suppression = "tapcactus.network.hidden.\(property).\(hash)"
+        guard !UserDefaults.standard.bool(forKey: suppression) else { return nil }
+        return TapCactusFill(.network(item), decision: d, flag: flag, suppression: suppression)
+    }
+}
+
+@MainActor public final class TapCactusFill: Identifiable {
+    public enum Content {
+        case house(TapCactusHousePresentation)
+        case network(TapCactusPresentation)
+    }
+    public let id = UUID()
+    public let content: Content
+    public var refreshDelay: Duration { .seconds(min(60, max(30, decision.refreshSeconds ?? 60))) }
+    fileprivate let decision: TapCactusSlot.Decision
+    fileprivate let flag, suppression: String
+    fileprivate var hidden: Bool { UserDefaults.standard.bool(forKey: suppression) }
+    fileprivate init(_ content: Content, decision: TapCactusSlot.Decision, flag: String, suppression: String) {
+        self.content = content
+        self.decision = decision
+        self.flag = flag
+        self.suppression = suppression
+    }
+    public func hide() {
+        if case .house(let item) = content { item.record("hidden") }
+        UserDefaults.standard.set(true, forKey: suppression)
+    }
+}
+
+private final class SlotTransport: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    static func read(_ request: URLRequest, max: Int, types: Set<String>) async -> Data? {
+        let options = URLSessionConfiguration.ephemeral
+        options.httpShouldSetCookies = false
+        options.httpCookieStorage = nil
+        options.urlCache = nil
+        options.urlCredentialStorage = nil
+        options.timeoutIntervalForResource = 4
+        options.timeoutIntervalForRequest = 3
+        options.httpAdditionalHeaders = ["User-Agent": "TapCactusKit (iPhone)"]
+        let session = URLSession(configuration: options, delegate: SlotTransport(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == request.url,
+                  types.contains(response.mimeType ?? ""), response.expectedContentLength <= max else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < max, !Task.isCancelled else { return nil }
+                data.append(byte)
+            }
+            return data
+        } catch { return nil }
+    }
+}
+#endif
