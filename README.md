@@ -1123,6 +1123,25 @@ The SDK handles credential strategy per-endpoint automatically.
 
 MIT
 
+## Unpaid promotions for another app by the same publisher
+
+Use the House sources of TapCactusKit for a nonbillable card delivered with the app.
+A publisher chooses one host bundle ID and one numeric App Store ID. Validate the
+bundled campaign against those independently supplied values. Put the illustration
+in the host asset catalog. Keep one TapCactusHousePlacement per placement, call
+prepare during a natural break and take once on navigation. Render TapCactusHouseCard
+and all its spacing only when take returns a presentation. Cancel on background or
+a change of day. Connect hide to placement.hide and remove the card. Route reports
+through publisher support and explain any information submitted with them.
+
+The only outgoing link is a user-initiated App Store URL. Availability uses the
+local network path, an on-device daily limit and a local hide preference. No ad
+request, impression, redirect, attribution, bid or billed event is generated.
+This placement is never an automatic fallback for a failed paid campaign.
+The full SDK manifest below covers network placements too. A package shipping
+only the House sources needs the app-local UserDefaults declaration for hide
+preferences and has no ad event collection.
+
 ## Ads in an app (TapCactusKit)
 
 `TapCactusKit` shows TapCactus ads in an app. It stands alone: it needs no ScaleMule account, API key or
