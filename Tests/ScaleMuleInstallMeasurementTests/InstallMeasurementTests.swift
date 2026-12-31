@@ -50,6 +50,10 @@ final class InstallMeasurementTests: XCTestCase {
 
     @MainActor func testRetryNeedsAPositiveReceipt() async {
         let valid = Data(#"{"success":true,"data":{"recorded":true}}"#.utf8)
+        XCTAssertEqual(InstallMeasurement.outcome(status: 200, response: valid), .recorded)
+        XCTAssertEqual(InstallMeasurement.outcome(status: 403, response: valid), .rejected)
+        XCTAssertEqual(InstallMeasurement.outcome(status: 503, response: valid), .unconfirmed)
+        XCTAssertEqual(InstallMeasurement.outcome(status: 200, response: Data()), .unconfirmed)
         XCTAssertTrue(InstallMeasurement.finished(status: 200, response: valid))
         XCTAssertFalse(InstallMeasurement.finished(status: 200, response: Data()))
         XCTAssertFalse(InstallMeasurement.finished(status: 429, response: valid))

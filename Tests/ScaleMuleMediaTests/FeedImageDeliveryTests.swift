@@ -1,8 +1,40 @@
 #if os(iOS)
 import UIKit
+import os
 import XCTest
 import ScaleMulePhotos
 import ScaleMuleTestHelpers
+
+// Only this test's URLSession installs this protocol. Outstanding feed work
+// from unrelated sessions must never increment the avatar transfer count.
+private final class AvatarTestProtocol: URLProtocol {
+    private static let state = OSAllocatedUnfairLock(initialState: (bytes: Data(), requests: [URL]()))
+
+    static func prepare(_ data: Data) { state.withLock { $0 = (data, []) } }
+    static var requests: [URL] { state.withLock { $0.requests } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "avatars.example" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let bytes = Self.state.withLock { state in
+            state.requests.append(url)
+            return state.bytes
+        }
+        Thread.sleep(forTimeInterval: 0.06)
+        let policy = url.path.hasPrefix("/tenant-a/") ? "public, max-age=60" : "no-store"
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Cache-Control": policy])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 @MainActor
 final class FeedImageDeliveryTests: XCTestCase {
@@ -43,40 +75,30 @@ final class FeedImageDeliveryTests: XCTestCase {
 
     func testAvatarTransfersCoalesceAndUseTheEntireURLAndDecodeSize() async throws {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockURLProtocol.self]
+        config.protocolClasses = [AvatarTestProtocol.self]
         let cache = PublicRenditionCache(configuration: config, allowsTransientImages: true)
         let bytes = try jpeg()
         let first = URL(string: "https://avatars.example/tenant-a/person/photo.jpg?v=1")!
         let second = URL(string: "https://avatars.example/tenant-b/person/photo.jpg?v=1")!
         let changed = URL(string: "https://avatars.example/tenant-a/person/photo.jpg?v=2")!
-        let hit = expectation(description: "one request for ten views, another on pixel-size change")
-        hit.expectedFulfillmentCount = 2
-        hit.assertForOverFulfill = true
-        MockURLProtocol.requestHandler = { request in
-            hit.fulfill()
-            Thread.sleep(forTimeInterval: 0.06)
-            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
-                                    headerFields: ["Cache-Control": "public, max-age=60"])!, bytes)
-        }
-        defer { MockURLProtocol.requestHandler = nil }
+        AvatarTestProtocol.prepare(bytes)
+        defer { AvatarTestProtocol.prepare(Data()) }
         let callers = (0..<10).map { _ in Task { await cache.image(first, longestSide: 32) } }
         for caller in callers {
             let image = await caller.value
             XCTAssertEqual(image?.cgImage?.width, 32)
         }
+        XCTAssertEqual(AvatarTestProtocol.requests, [first])
         XCTAssertNil(cache.cached(second, longestSide: 32))
         XCTAssertNil(cache.cached(changed, longestSide: 32))
         XCTAssertNil(cache.cached(first, longestSide: 64))
         let larger = await cache.image(first, longestSide: 64)
         XCTAssertEqual(larger?.cgImage?.width, 64)
-        await fulfillment(of: [hit], timeout: 2)
+        XCTAssertEqual(AvatarTestProtocol.requests, [first, first])
 
-        MockURLProtocol.requestHandler = { request in
-            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
-                             headerFields: ["Cache-Control": "no-store"])!, bytes)
-        }
         let transient = await cache.image(second, longestSide: 32)
         XCTAssertNotNil(transient)
+        XCTAssertEqual(AvatarTestProtocol.requests, [first, first, second])
         XCTAssertNil(cache.cached(second, longestSide: 32))
     }
 

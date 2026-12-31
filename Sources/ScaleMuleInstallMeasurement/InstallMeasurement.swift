@@ -35,6 +35,11 @@ public final class InstallMeasurement {
         }
     }
 
+    /// These are outcomes at ScaleMule ingress only. They do not describe a network's decision.
+    public enum Ingress: String, Sendable {
+        case recorded, rejected, unconfirmed
+    }
+
     private struct Receipt: Decodable {
         struct Data: Decodable { let recorded: Bool }
         let success: Bool
@@ -57,12 +62,17 @@ public final class InstallMeasurement {
         return request
     }
 
-    static func finished(status: Int, response: Data) -> Bool {
-        if [400, 401, 403, 404, 422].contains(status) { return true }
+    static func outcome(status: Int, response: Data) -> Ingress {
+        if [400, 401, 403, 404, 422].contains(status) { return .rejected }
         guard (200..<300).contains(status),
-              let receipt = try? JSONDecoder().decode(Receipt.self, from: response) else { return false }
-        return receipt.success && receipt.data.recorded
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: response) else { return .unconfirmed }
+        return receipt.success && receipt.data.recorded ? .recorded : .unconfirmed
     }
+
+    static func finished(status: Int, response: Data) -> Bool {
+        outcome(status: status, response: response) != .unconfirmed
+    }
+    public var onIngress: (@MainActor (Ingress) -> Void)?
     private let client: HTTPClient
     private let distribution: Distribution
     private let defaults: UserDefaults
@@ -171,11 +181,14 @@ public final class InstallMeasurement {
         do {
             let request = try Self.request(fields: fields, apiKey: client.configuration.apiKey)
             let (body, response) = try await session.data(for: request, delegate: NoRedirect())
-            if let status = (response as? HTTPURLResponse)?.statusCode,
-               Self.finished(status: status, response: body) { pending = nil }
+            guard pending == item else { return }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let outcome = Self.outcome(status: status, response: body)
+            if outcome != .unconfirmed { pending = nil }
+            onIngress?(outcome)
         } catch {
             // Retain only the bounded retry state. Never log request data.
-            return
+            if pending == item { onIngress?(.unconfirmed) }
         }
         #endif
     }
