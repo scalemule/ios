@@ -23,7 +23,18 @@ public final class TapCactus: @unchecked Sendable {
     /// The configured origin, also used to scope ad links and local frequency limits.
     public var networkOrigin: URL { base }
 
-    enum Event: String { case shown, viewed }
+    enum Event: String, Sendable {
+        case shown, viewed
+        case videoStart = "video_start", video25 = "video_25", video50 = "video_50"
+        case video75 = "video_75", videoComplete = "video_complete", videoError = "video_error"
+    }
+    let observer: TapCactusObserver?
+    private let topics: Set<TapCactusTopic>
+
+    public convenience init(app: String, testing: String? = nil, topics: Set<TapCactusTopic> = [],
+                            observer: TapCactusObserver? = nil, allowed: @escaping @MainActor @Sendable () -> Bool) {
+        self.init(app: app, testing: testing, base: Self.site, topics: topics, observer: observer, permitted: allowed)
+    }
 
     var publisherScope: String? { app.map { base.absoluteString + "/" + $0.uuidString } }
     var isTesting: Bool { testing != nil }
@@ -63,7 +74,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    convenience init(app: String, testing: String?, base: URL, permitted: @escaping Permission = { true }) {
+    convenience init(app: String, testing: String?, base: URL, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -71,10 +82,12 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), permitted: permitted)
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), topics: topics, observer: observer, permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, permitted: @escaping Permission = { true }) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, permitted: @escaping Permission = { true }) {
+        self.observer = observer
+        self.topics = topics
         self.permitted = permitted
         self.retries = retries
         self.app = UUID(uuidString: app)
@@ -92,20 +105,33 @@ public final class TapCactus: @unchecked Sendable {
     /// Ask once for all the spaces of a screen, so that one advertiser is not
     /// shown twice on it.
     public func ads(for spaces: [String], screen: String) async -> [String: TapCactusAd] {
-        guard let app, !spaces.isEmpty else { return [:] }
-        guard !Task.isCancelled, await permitted() else { return [:] }
+        guard let app, !spaces.isEmpty, topics.count <= 4 else {
+            await observer?(.invalidConfiguration)
+            return [:]
+        }
+        guard !Task.isCancelled, await permitted() else { await observer?(.disabled); return [:] }
         let system = await Self.system()
         let requested = Array(Set(spaces)).sorted()
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
+        if !topics.isEmpty { body["topics"] = topics.map(\.rawValue).sorted() }
         if let testing { body["test"] = testing }
         let enough = seen.enough()
         if !enough.isEmpty { body["seen_enough"] = enough }
-        guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
+        guard !Task.isCancelled, await permitted() else { return [:] }
+        let response = await send("api/v1/app/ads", body)
+        guard !Task.isCancelled, await permitted() else { return [:] }
+        guard let data = response.data else { await observer?(.httpFailure(status: response.status)); return [:] }
+        guard let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else {
+            await observer?(.malformedResponse)
+            return [:]
+        }
         // A misconfigured test property must never fall through to billable inventory.
-        guard testing == nil || answer.test == true else { return [:] }
+        guard (testing != nil) == (answer.test == true) else { await observer?(.testMismatch); return [:] }
         let context = TapCactusAd.RequestContext(screen: screen, spaces: requested, system: system,
                                                   excludedAds: enough.count)
-        return answer.ads(from: base, context: context).filter { spaces.contains($0.key) }
+        let result = answer.ads(from: base, context: context).filter { spaces.contains($0.key) }
+        await observer?(result.isEmpty ? .noFill : .available(test: testing != nil, count: result.count))
+        return result
     }
 
     /// Whether this person has seen the ad as often as they may today. Asked
@@ -117,17 +143,29 @@ public final class TapCactus: @unchecked Sendable {
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
-        guard let app, testing == nil, !ad.isTest else { return }
+        guard let app, testing == nil, !ad.isTest, await permitted() else { return }
+        let video = event != .shown && event != .viewed
+        guard !video || ad.video != nil else { return }
+        var finalStatus: Int?
         if event == .shown, let limit = ad.limit { seen.shown(limit) }
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
-        for wait in retries {
+        for wait in video ? Array(retries.prefix(1)) : retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard !Task.isCancelled, await permitted() else { return }
             let (status, _) = await send("api/v1/app/seen", [
                 "app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "space": ad.space,
                 "event": event.rawValue, "showing": showing.uuidString.lowercased(),
             ])
-            if let status, status != 429, status < 500 { return }
+            finalStatus = status
+            guard await permitted() else { return }
+            if let status, (200..<300).contains(status) {
+                await observer?(.accepted(event: event.rawValue))
+                return
+            }
+            if let status, status != 429, status < 500 { break }
+        }
+        if !Task.isCancelled, await permitted() {
+            await observer?(.rejected(event: event.rawValue, status: finalStatus))
         }
     }
 
@@ -135,6 +173,7 @@ public final class TapCactus: @unchecked Sendable {
     public func complain(about ad: TapCactusAd, because reason: Complaint) async -> Bool {
         guard let app else { return false }
         if ad.isTest || testing != nil { return true }
+        guard await permitted() else { return false }
         return await send("api/v1/app/complaint", ["app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "reason": reason.rawValue]).data != nil
     }
 

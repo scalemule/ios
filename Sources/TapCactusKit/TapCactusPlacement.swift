@@ -100,7 +100,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
 
     func report(_ event: TapCactus.Event) {
         guard let (client, ad) = delivery, !proof, client.permitted() else { return }
-        let name = event == .shown ? "shown" : "viewed"
+        let name = event.rawValue
         guard reported.insert(name).inserted else { return }
         Task { await client.report(event, of: ad, showing: id) }
     }

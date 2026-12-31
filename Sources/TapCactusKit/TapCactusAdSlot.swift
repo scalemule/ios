@@ -106,7 +106,9 @@ private struct Card: View {
             }
             if let video = ad.video, let picture = ad.picture {
                 // Playback controls never count as a visit.
-                AdVideo(video: video, picture: picture, ads: ads)
+                AdVideo(video: video, picture: picture, ads: ads) { event in
+                    Task { await ads.report(event, of: ad, showing: showing) }
+                }
             }
             Button(action: open) { content }
                 .buttonStyle(.plain)

@@ -206,7 +206,7 @@ import UIKit
         if let art = item.art {
             if let url = item.movie {
                 ZStack {
-                    PlayerSurface(url: url, wanted: wantsVideo) { status in
+                    PlayerSurface(url: url, wanted: wantsVideo, milestone: item.report) { status in
                         playback = status
                         if status == .ended || status == .failed { wantsVideo = false }
                     }

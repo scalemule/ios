@@ -11,8 +11,13 @@ public struct TapCactusSlot: Sendable {
     let flag: String
     let space: String
     let artworkHosts: Set<String>
+    let topics: Set<TapCactusTopic>
+    let observer: TapCactusObserver?
 
-    public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>) {
+    public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>,
+                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil) {
+        self.topics = topics
+        self.observer = observer
         key = publishableKey
         self.flag = flag
         space = placement
@@ -123,7 +128,7 @@ public struct TapCactusSlot: Sendable {
     @MainActor public func load(reusing previous: TapCactusFill? = nil,
                                 allowNetwork: @escaping @MainActor @Sendable () -> Bool,
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
-        guard let d = await current(), !Task.isCancelled else { return nil }
+        guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
         if d.mode == "network", allowNetwork() {
             guard let next = await network(d, permitted: allowNetwork), allowNetwork(), !Task.isCancelled else { return nil }
             // Recheck inventory and pauses on each refresh. Rotating the delivery token
@@ -140,6 +145,7 @@ public struct TapCactusSlot: Sendable {
             }
             return next
         }
+        if d.mode == "network" { observer?(.suppressed) }
         // Unmeasured visitors can receive a reviewed first-party card. No paid request.
         if let previous, case .house = previous.content, previous.flag == flag,
            previous.decision == d, !previous.hidden { return previous }
@@ -161,11 +167,11 @@ public struct TapCactusSlot: Sendable {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
         // No developer build, UI test or simulator may consume commercial inventory.
-        guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { return nil }
+        guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { observer?(.testMismatch); return nil }
         test = token
         #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, permitted: permitted),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics, observer: observer, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.

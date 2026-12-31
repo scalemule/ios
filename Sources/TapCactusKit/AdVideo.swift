@@ -11,6 +11,7 @@ struct AdVideo: View {
     let video: TapCactusAd.Video
     let picture: TapCactusAd.Picture
     let ads: TapCactus
+    let milestone: (TapCactus.Event) -> Void
     @State private var wanted = AdVideo.mayStart
     @State private var state = Playback.waiting
 
@@ -25,7 +26,7 @@ struct AdVideo: View {
     var body: some View {
         ZStack {
             Color(uiColor: .tertiarySystemFill)
-            PlayerSurface(url: video.url, wanted: wanted) { state = $0; if $0 == .ended || $0 == .failed { wanted = false } }
+            PlayerSurface(url: video.url, wanted: wanted, milestone: milestone) { state = $0; if $0 == .ended || $0 == .failed { wanted = false } }
             if state != .playing { Picture(url: picture.url, ads: ads) }
         }
         .aspectRatio(Self.shape(video), contentMode: .fit)
@@ -56,9 +57,10 @@ struct AdVideo: View {
 struct PlayerSurface: UIViewRepresentable {
     let url: URL
     let wanted: Bool
+    let milestone: (TapCactus.Event) -> Void
     let say: (AdVideo.Playback) -> Void
 
-    func makeUIView(context: Context) -> PlayerView { PlayerView(url: url, say: say) }
+    func makeUIView(context: Context) -> PlayerView { PlayerView(url: url, milestone: milestone, say: say) }
     func updateUIView(_ view: PlayerView, context: Context) {
         view.say = say
         view.wanted = wanted
@@ -76,7 +78,11 @@ final class PlayerView: SightView {
     private var told = AdVideo.Playback.waiting
     private var ended: (any NSObjectProtocol)?
 
-    init(url: URL, say: @escaping (AdVideo.Playback) -> Void) {
+    private var progress = VideoProgress()
+    private let milestone: (TapCactus.Event) -> Void
+
+    init(url: URL, milestone: @escaping (TapCactus.Event) -> Void, say: @escaping (AdVideo.Playback) -> Void) {
+        self.milestone = milestone
         self.url = url
         self.say = say
         super.init(frame: .zero)
@@ -117,6 +123,10 @@ final class PlayerView: SightView {
             tell(.waiting)
         }
         if player.rate == 0 { player.play() }
+        if player.timeControlStatus == .playing, (layer as? AVPlayerLayer)?.isReadyForDisplay == true {
+            progress.sample(seconds: player.currentTime().seconds,
+                            duration: player.currentItem?.duration.seconds ?? .nan).forEach(milestone)
+        }
         // The picture stays until the first moving one is there.
         if told != .playing, (layer as? AVPlayerLayer)?.isReadyForDisplay == true { tell(.playing) }
     }
@@ -142,6 +152,11 @@ final class PlayerView: SightView {
     }
 
     private func tell(_ now: AdVideo.Playback) {
+        if now == .ended || now == .failed {
+            if window != nil, onScreen() >= 0.5, wanted {
+                progress.finish(failed: now == .failed).forEach(milestone)
+            }
+        }
         told = now
         // Not at once: this may run while the view that listens is being drawn.
         DispatchQueue.main.async { [say] in say(now) }

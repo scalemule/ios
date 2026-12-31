@@ -1585,3 +1585,17 @@ instead of calling `AppleInstallAttribution.activated()`. Call `record(.open)`
 when active. Use `published()` for a successful publication or `record` with
 catalog, checkout and verified purchase for the gifts schema. Disable competing
 conversion-value writers. Updates carry only numeric and coarse values.
+
+### Screen topics and diagnostics
+
+Pass `topics: [.puzzles, .education]` to a client or slot for a puzzle screen.
+Use at most four topics that describe the content. Never derive them from a
+person's activity. Leave topics empty if the screen is general. A placement
+must still pass the publisher's current permission check.
+
+The optional `observer` closure runs on the main actor. It distinguishes a
+disabled slot, denied request, test/live mismatch, no fill, invalid response,
+HTTP failure and accepted or rejected reports. Keep diagnostics local.
+An accepted report only indicates transport success. Ads verifies billable
+events separately. For a live video the player reports start, quarters,
+completion and playback failure once per showing. Test ads do not report.
