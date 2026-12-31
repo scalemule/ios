@@ -105,9 +105,8 @@ private struct Card: View {
                 menu
             }
             if let video = ad.video, let picture = ad.picture {
-                // Outside the link, so that its own button can be pressed. A tap on the rest of it opens the link too.
+                // Playback controls never count as a visit.
                 AdVideo(video: video, picture: picture, ads: ads)
-                    .onTapGesture { open() }
             }
             Button(action: open) { content }
                 .buttonStyle(.plain)
@@ -132,6 +131,7 @@ private struct Card: View {
     }
 
     private func open() {
+        guard !ad.isTest, !ads.isTesting else { return }
         let address = ads.address(of: ad, showing: showing)
         switch ad.store.map({ StoreSheet.show($0, above: place, failed: { openURL(address) }) }) ?? .unavailable {
         // The link is not opened, so the tap is said to where it leads.
@@ -192,7 +192,7 @@ private struct Card: View {
 
 // The explanation belongs to this impression. It never opens a destination,
 // requests another ad or records a click.
-private struct AdDetails: View {
+struct AdDetails: View {
     let ad: TapCactusAd
     @Environment(\.dismiss) private var dismiss
 
@@ -261,7 +261,7 @@ struct Picture: View {
 }
 
 /// Looks, a few times a second, how much of the card is on the screen.
-private struct Watcher: UIViewRepresentable {
+struct Watcher: UIViewRepresentable {
     let key: UUID
     let place: Place
     let report: (TapCactus.Event) -> Void

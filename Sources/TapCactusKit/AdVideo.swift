@@ -19,8 +19,8 @@ struct AdVideo: View {
     /// Nothing moves by itself for a person who does not want it.
     @MainActor static var mayStart: Bool { !UIAccessibility.isReduceMotionEnabled && UIAccessibility.isVideoAutoplayEnabled }
 
-    /// At most a quarter taller than it is wide: a taller video is cut, so that the words stay in sight.
-    static func shape(_ video: TapCactusAd.Video) -> CGFloat { max(0.8, CGFloat(video.width) / CGFloat(video.height)) }
+    /// Keep portrait captions and actions inside the player.
+    static func shape(_ video: TapCactusAd.Video) -> CGFloat { CGFloat(video.width) / CGFloat(video.height) }
 
     var body: some View {
         ZStack {
@@ -53,7 +53,7 @@ struct AdVideo: View {
     }
 }
 
-private struct PlayerSurface: UIViewRepresentable {
+struct PlayerSurface: UIViewRepresentable {
     let url: URL
     let wanted: Bool
     let say: (AdVideo.Playback) -> Void
@@ -82,7 +82,7 @@ final class PlayerView: SightView {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
-        (layer as? AVPlayerLayer)?.videoGravity = .resizeAspectFill
+        (layer as? AVPlayerLayer)?.videoGravity = .resizeAspect
     }
 
     @available(*, unavailable)

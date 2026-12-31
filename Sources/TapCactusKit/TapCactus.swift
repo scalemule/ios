@@ -25,6 +25,8 @@ public final class TapCactus: @unchecked Sendable {
 
     enum Event: String { case shown, viewed }
 
+    var publisherScope: String? { app.map { base.absoluteString + "/" + $0.uuidString } }
+    var isTesting: Bool { testing != nil }
     private let app: UUID?
     private let base: URL
     private let session: URLSession
@@ -95,6 +97,8 @@ public final class TapCactus: @unchecked Sendable {
         let enough = seen.enough()
         if !enough.isEmpty { body["seen_enough"] = enough }
         guard let data = await send("api/v1/app/ads", body).data, let answer = try? JSONDecoder().decode(AdsAnswer.self, from: data) else { return [:] }
+        // A misconfigured test property must never fall through to billable inventory.
+        guard testing == nil || answer.test == true else { return [:] }
         let context = TapCactusAd.RequestContext(screen: screen, spaces: requested, system: system,
                                                   excludedAds: enough.count)
         return answer.ads(from: base, context: context).filter { spaces.contains($0.key) }
@@ -109,7 +113,7 @@ public final class TapCactus: @unchecked Sendable {
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
-        guard let app, !ad.isTest else { return }
+        guard let app, testing == nil, !ad.isTest else { return }
         if event == .shown, let limit = ad.limit { seen.shown(limit) }
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
         for wait in retries {
@@ -125,7 +129,7 @@ public final class TapCactus: @unchecked Sendable {
     /// Tells TapCactus that a person found something wrong with an ad.
     public func complain(about ad: TapCactusAd, because reason: Complaint) async -> Bool {
         guard let app else { return false }
-        if ad.isTest { return true }
+        if ad.isTest || testing != nil { return true }
         return await send("api/v1/app/complaint", ["app": app.uuidString.lowercased(), "ad": ad.id.uuidString.lowercased(), "reason": reason.rawValue]).data != nil
     }
 
@@ -144,6 +148,7 @@ public final class TapCactus: @unchecked Sendable {
     /// Counts a tap whose link is not opened, because the App Store's sheet was. It asks for the link as the phone's
     /// browser would when an app opens it, up to the advertiser's page, which is not asked for.
     func tapped(_ address: URL) async {
+        guard testing == nil else { return }
         for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             var request = URLRequest(url: address)

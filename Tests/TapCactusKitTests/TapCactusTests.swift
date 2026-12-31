@@ -214,6 +214,14 @@ final class TapCactusTests: XCTestCase {
         XCTAssertFalse(thanked)
     }
 
+    func testTestCodeRejectsLiveInventory() async {
+        let ads = kit(testing: "code")
+        let answer = "{\"ads\":{\"feed_card\":\(item())}}"
+        Wire.answer = { _, _ in (200, answer) }
+        let found = await ads.ads(for: ["feed_card"], screen: "feed")
+        XCTAssertTrue(found.isEmpty)
+    }
+
     func testATestAdIsAskedForWithTheCodeAndNeverReported() async throws {
         let ads = kit(testing: "code")
         let text = "{\"test\":true,\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/go", headline: "Hello", picture: "https://cdn.example.test/a.jpg"))}}"

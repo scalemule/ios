@@ -1166,14 +1166,47 @@ ScrollView {
   It shows the advertiser and the request context for this placement, including device type and daily limits.
   Use only fixed screen and placement names suitable for display. Never send a person's name, account ID,
   search query or other private information as a screen name. Recheck the explanation whenever selection inputs change.
-- **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, but only `TapCactusAdCard` reports views
-  and opens the counted link. Always show the label.
+- **Your own drawing:** `TapCactusAd` holds the words, pictures, video and label, and the SDK views `TapCactusAdCard` and
+  `TapCactusPlacementView` handle viewability and counted links. Always show the label.
 - **Privacy:** the kit sends the app's id, the names of the screen and space, "iphone" or "ipad", and what happened
   to the ad, and says "TapCactusKit (iPhone)" in place of the app's version and the system's. No advertising id,
   device id, cookie or account, and no tracking permission is needed. For an ad limited to so many times a day for
   one person, the kit keeps the day's count in a small file among the app's caches, and names that ad in the next
   request so that it is left out; it says nothing about the person. Its privacy manifest declares Advertising Data, not linked and not used for tracking: say
   the same in the App Store privacy answers.
+
+### Preparing one placement for the next screen
+
+Use the standalone `TapCactusKit` product for SwiftUI. None of the other ScaleMule
+products require it. Choose a fixed placement at the publisher and keep the format
+under the app's control. A creative cannot turn a small slot into a popup.
+
+- Create one `TapCactusPlacement(client: ads, space: "today_after_puzzles", screen: "today")`
+  on the main actor during an eligible pause. Keep it in the view model.
+- Call `prepare(.compact)` or `prepare(.illustrated)` once. The preparation budget
+  defaults to 600 ms, with an upper bound of two seconds. A prepared ad expires after 30 seconds.
+- At navigation call `take()` synchronously. Render `TapCactusPlacementView` only
+  for a non-nil presentation. Put any spacing and dividers in that conditional too.
+  Do not wait, refresh, or insert a late answer. Cancel if the user leaves or backgrounds the app.
+- Removing the presentation on hide is the publisher's responsibility. Handle a failed
+  complaint using the publisher's support channel. Keep preview actions local.
+- A successful live take reserves one opportunity per app, origin and space for the
+  process and local day, even if nobody scrolls to it. Actual visibility is measured separately.
+  Keep the same presentation identity until removed and use `.id(item.id)` when swapping items.
+
+The other layouts are `.banner` for a short message, `.rectangle` for an article,
+`.feed` for larger art, `.app` for app discovery, `.video` for a muted, tap-to-play
+movie and `.offer` inside a publisher-opened `TapCactusOfferSheet`. The SDK requires
+media appropriate to the layout and does not convert an incompatible response into text.
+The current live app creative supports a logo and one main picture. A local preview can
+also show up to three screenshots. The separate `TapCactusRelevancePicker` writes a local
+selection only.
+
+For an offline walkthrough, use `TapCactusPresentation.preview` with bundled images and
+an optional file URL. It has no ad client and cannot open a counted link. To exercise timing,
+use `TapCactusPlacement(previewSpace:)` and call `preparePreview` with a closure returning
+that presentation. A configured test phone is a different mode that does reach the service.
+Replies missing the test flag are rejected on test phones.
 
 ## Digital gifting with StoreKit
 
