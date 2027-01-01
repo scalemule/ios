@@ -42,6 +42,8 @@ public struct TapCactusSlot: Sendable {
         let house: TapCactusHouseAd?
         let measure: Bool?
         let refreshSeconds: Int?
+        var opportunities: [String]? = nil
+        var rewardKey: String? = nil
     }
 
     func decision(_ data: Data, bundle: String) -> Decision? {
@@ -165,6 +167,39 @@ public struct TapCactusSlot: Sendable {
         return nil
     }
 
+    /// Prepare only when the host is at an eligible break. Ordinary feed inventory
+    /// can never be used for these placements. The host owns the presentation.
+    @MainActor public func prepare(_ kind: TapCactusInvitation.Kind, screen: String,
+                                   allowed: @escaping @MainActor @Sendable () -> Bool) async -> TapCactusInvitation? {
+        guard allowed(), let d = await current(), d.mode == "network",
+              let property = d.property, let id = UUID(uuidString: property),
+              d.opportunities?.contains(kind.rawValue) == true, !Task.isCancelled, allowed() else { return nil }
+        var test: String?
+        #if DEBUG || targetEnvironment(simulator)
+        guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { return nil }
+        test = token
+        #endif
+        let client = TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics,
+                               observer: observer, onRevenue: onRevenue, permitted: allowed)
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("TapCactusPlacementLimits", isDirectory: true)
+        let limit = PlacementLimit(directory: root, scope: (client.publisherScope ?? "") + "/" + kind.rawValue,
+                                   testing: test != nil)
+        guard limit.available(SeenToday.day()),
+              let item = await TapCactusPresentation.prepare(kind == .rewarded ? .video : .app,
+                  ads: client, space: kind.rawValue, screen: screen),
+              let (_, ad) = item.delivery, item.proof == (test != nil), ad.space == kind.rawValue,
+              allowed(), !Task.isCancelled else { return nil }
+        if kind == .rewarded {
+            guard d.rewardKey?.hasPrefix("sm_pb_production_") == true, let duration = ad.video?.seconds,
+                  (3...30.5).contains(duration) else { return nil }
+        }
+        if kind == .playable && item.art == nil { return nil }
+        let invitation = TapCactusInvitation(kind: kind, item: item, property: id, limit: limit,
+                                             rewardKey: d.rewardKey)
+        return invitation.available ? invitation : nil
+    }
+
     @MainActor private func network(_ d: Decision, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
@@ -208,7 +243,7 @@ public struct TapCactusSlot: Sendable {
     }
 }
 
-private final class SlotTransport: NSObject, URLSessionTaskDelegate {
+final class SlotTransport: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

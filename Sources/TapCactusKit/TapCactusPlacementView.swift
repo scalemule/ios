@@ -3,6 +3,10 @@ import SwiftUI
 import UIKit
 
 @MainActor public struct TapCactusPlacementView: View {
+    var invitation: TapCactusInvitation?
+    var onBonus: ((UUID) -> Void)?
+    @State private var rewardStatus = ""
+    @Environment(\.scenePhase) private var phase
     private let item: TapCactusPresentation
     private let hide: () -> Void
     private let previewAction: () -> Void
@@ -34,6 +38,9 @@ import UIKit
         if !removed {
             VStack(alignment: .leading, spacing: 0) {
                 header
+                if invitation?.kind == .rewarded && !rewardStatus.isEmpty {
+                    Text(rewardStatus).font(.subheadline.weight(.medium)).padding(.bottom, 10)
+                }
                 switch item.format {
                 case .compact: copy
                 case .banner: banner
@@ -181,7 +188,9 @@ import UIKit
             if let image = item.logo { picture(image, size: 58) }
             copy
         }
-        if !item.gallery.isEmpty {
+        if invitation?.kind == .playable, let image = item.art {
+            SlidePreview(image: image).padding(.top, 12)
+        } else if !item.gallery.isEmpty {
             HStack(spacing: 7) {
                 ForEach(item.gallery.indices, id: \.self) { index in
                     Image(uiImage: item.gallery[index]).resizable().scaledToFit()
@@ -202,11 +211,20 @@ import UIKit
         copy.padding(.top, 12)
     }
 
+    private func milestone(_ event: TapCactus.Event) {
+        item.report(event)
+        guard let invitation, invitation.kind == .rewarded else { return }
+        invitation.advance(event) { grant in
+            if let grant { rewardStatus = "Bonus unlocked"; onBonus?(grant) }
+            else { rewardStatus = "We couldn’t verify this video. No bonus was issued." }
+        }
+    }
+
     @ViewBuilder private var feature: some View {
         if let art = item.art {
             if let url = item.movie {
                 ZStack {
-                    PlayerSurface(url: url, wanted: wantsVideo, milestone: item.report) { status in
+                    PlayerSurface(url: url, wanted: wantsVideo && phase == .active && !why && !reporting, milestone: milestone) { status in
                         playback = status
                         if status == .ended || status == .failed { wantsVideo = false }
                     }
@@ -225,6 +243,13 @@ import UIKit
                     }
                 }
                 .aspectRatio(item.mediaAspect, contentMode: .fit)
+                .onAppear {
+                    if invitation?.kind == .rewarded {
+                        wantsVideo = true
+                        if item.proof { rewardStatus = "Test ad · No reward issued" }
+                    }
+                }
+                .onChange(of: phase) { next in if next != .active { wantsVideo = false } }
                 .frame(maxHeight: 385).frame(maxWidth: .infinity).background(.black)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
