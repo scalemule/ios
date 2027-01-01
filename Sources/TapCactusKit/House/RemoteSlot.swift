@@ -44,6 +44,7 @@ public struct TapCactusSlot: Sendable {
         let refreshSeconds: Int?
         var opportunities: [String]? = nil
         var accounting: [String]? = nil
+        var firstDownloadAfter: Int? = nil
         var contextual: [String: UUID]? = nil
         var rewardKey: String? = nil
     }
@@ -66,6 +67,14 @@ public struct TapCactusSlot: Sendable {
         default: return nil
         }
         return d
+    }
+
+    /// Publisher rollout boundary only. It cannot grant consent, override a stored
+    /// preference or turn a general ad request into a measured request.
+    public func accountingStart() async -> Date? {
+        guard let d = await current(), d.mode == "network", let spaces = d.accounting, !spaces.isEmpty,
+              let start = d.firstDownloadAfter, start > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(start))
     }
 
     private func current() async -> Decision? {
