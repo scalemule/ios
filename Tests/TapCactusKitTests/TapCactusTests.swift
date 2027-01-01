@@ -52,7 +52,8 @@ final class TapCactusTests: XCTestCase {
         let seen = SeenToday(file: nil)
         seen.shown(.init(ad: UUID().uuidString, aDay: 1))
         let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
-            session: URLSession(configuration: config), seen: seen, accounting: true, topics: [.pets])
+            session: URLSession(configuration: config), seen: seen, accounting: true, topics: [.pets],
+            onRevenue: { _ in XCTFail("Basic counts must not request a revenue estimate") })
         let link = "https://ads.example.test/api/v1/app/go/" + delivery + "?app=" + app.lowercased()
         let raw = item(link: link)
         let capped = raw.replacingOccurrences(of: #""later":"#, with: #""app_accounting":true,"limit":{"ad":"\#(UUID())","a_day":1},"later":"#)
