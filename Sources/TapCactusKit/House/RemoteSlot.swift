@@ -43,6 +43,7 @@ public struct TapCactusSlot: Sendable {
         let measure: Bool?
         let refreshSeconds: Int?
         var opportunities: [String]? = nil
+        var contextual: [String: UUID]? = nil
         var rewardKey: String? = nil
     }
 
@@ -172,7 +173,10 @@ public struct TapCactusSlot: Sendable {
     /// planner to serve only the independently selected opportunities.
     /// Prepare only when the host is at an eligible break. Ordinary feed inventory
     /// can never be used for these placements. The host owns the presentation.
+    /// With measurement off, require explicit house approval per space and use a
+    /// direct App Store destination. A voluntary reward still needs playback proof.
     @MainActor public func prepare(_ kind: TapCactusInvitation.Kind, screen: String,
+                                   measurement: Bool = true,
                                    allowed: @escaping @MainActor @Sendable () -> Bool) async -> TapCactusInvitation? {
         guard allowed(), let d = await current(), d.mode == "network",
               let property = d.property, let id = UUID(uuidString: property),
@@ -182,7 +186,14 @@ public struct TapCactusSlot: Sendable {
         guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { return nil }
         test = token
         #endif
-        let client = TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics,
+        let contextual: TapCactus.ContextualHouse?
+        if measurement {
+            contextual = nil
+        } else {
+            guard let house = d.house, let flight = d.contextual?[kind.rawValue] else { return nil }
+            contextual = .init(space: kind.rawValue, flight: flight, advertiser: house.title, storeID: house.storeID)
+        }
+        let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, topics: topics,
                                observer: observer, onRevenue: onRevenue, permitted: allowed)
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("TapCactusPlacementLimits", isDirectory: true)

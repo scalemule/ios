@@ -110,7 +110,9 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
         opened = true
         report(.shown)
         let url = client.address(of: ad, showing: id)
-        switch ad.store.map({ StoreSheet.show($0, above: place, failed: { if client.permitted() { open(url) } }) }) ?? .unavailable {
+        // A contextual invitation must not enter the attributed StoreKit path.
+        let store = client.contextual == nil ? ad.store : nil
+        switch store.map({ StoreSheet.show($0, above: place, failed: { if client.permitted() { open(url) } }) }) ?? .unavailable {
         case .opened: Task { await client.tapped(url) }
         case .alreadyOpen: opened = false
         case .unavailable: open(url)

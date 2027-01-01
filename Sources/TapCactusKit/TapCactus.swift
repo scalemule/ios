@@ -28,6 +28,25 @@ public final class TapCactus: @unchecked Sendable {
         case videoStart = "video_start", video25 = "video_25", video50 = "video_50"
         case video75 = "video_75", videoComplete = "video_complete", videoError = "video_error"
     }
+    /// Unpaid, publisher-approved flights only. Never infer eligibility from a headline,
+    /// a returned click URL or the absence of a price in a response.
+    struct ContextualHouse: Sendable {
+        let space: String
+        let flight: UUID
+        let advertiser: String
+        let storeID: UInt64
+        var destination: URL { URL(string: "https://apps.apple.com/app/id\(storeID)")! }
+        var cap: TapCactusAd.Limit { .init(ad: String(storeID), aDay: 1) }
+
+        func accepts(_ ad: TapCactusAd) -> Bool {
+            guard storeID > 0, ad.space == space, ad.advertiser == advertiser,
+                  ad.store == nil || ad.store?.item.description == String(storeID) else { return false }
+            // Test delivery is separately authenticated by the server and never clickable.
+            return ad.isTest || ad.limit == .init(ad: flight.uuidString.lowercased(), aDay: 1)
+        }
+    }
+
+    let contextual: ContextualHouse?
     let observer: TapCactusObserver?
     private let revenue: TapCactusRevenueObserver?
     @MainActor private var reportedShowings: Set<UUID> = []
@@ -76,7 +95,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    convenience init(app: String, testing: String?, base: URL, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+    convenience init(app: String, testing: String?, base: URL, contextual: ContextualHouse? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -84,17 +103,20 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), contextual: contextual, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
-        self.observer = observer
-        self.revenue = onRevenue
-        self.topics = topics
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, contextual: ContextualHouse? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+        self.contextual = contextual
+        self.observer = contextual == nil ? observer : nil
+        self.revenue = contextual == nil ? onRevenue : nil
+        self.topics = contextual == nil ? topics : []
         self.permitted = permitted
         self.retries = retries
         self.app = UUID(uuidString: app)
-        self.seen = seen ?? SeenToday(file: SeenToday.file(of: self.app, network: base))
+        // Keep local-only frequency limits out of future measured requests, even after opt-in.
+        let file = SeenToday.file(of: self.app, network: base)
+        self.seen = seen ?? SeenToday(file: contextual == nil ? file : file?.appendingPathExtension("local"))
         self.testing = testing
         self.base = base
         self.session = session
@@ -115,10 +137,13 @@ public final class TapCactus: @unchecked Sendable {
         guard !Task.isCancelled, await permitted() else { await observer?(.disabled); return [:] }
         let system = await Self.system()
         let requested = Array(Set(spaces)).sorted()
+        if let contextual {
+            guard requested == [contextual.space], testing != nil || !seen.enough().contains(contextual.cap.ad) else { return [:] }
+        }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
         if !topics.isEmpty { body["topics"] = topics.map(\.rawValue).sorted() }
         if let testing { body["test"] = testing }
-        let enough = seen.enough()
+        let enough = contextual == nil ? seen.enough() : []
         if !enough.isEmpty { body["seen_enough"] = enough }
         guard !Task.isCancelled, await permitted() else { return [:] }
         let response = await send("api/v1/app/ads", body)
@@ -132,7 +157,9 @@ public final class TapCactus: @unchecked Sendable {
         guard (testing != nil) == (answer.test == true) else { await observer?(.testMismatch); return [:] }
         let context = TapCactusAd.RequestContext(screen: screen, spaces: requested, system: system,
                                                   excludedAds: enough.count)
-        let result = answer.ads(from: base, context: context).filter { spaces.contains($0.key) }
+        let result = answer.ads(from: base, context: context).filter {
+            spaces.contains($0.key) && (contextual?.accepts($0.value) ?? true)
+        }
         await observer?(result.isEmpty ? .noFill : .available(test: testing != nil, count: result.count))
         return result
     }
@@ -141,12 +168,16 @@ public final class TapCactus: @unchecked Sendable {
     /// again just before an ad is drawn: another screen may have shown it since it was got.
     func isEnough(of ad: TapCactusAd) -> Bool {
         guard let limit = ad.limit, !ad.isTest else { return false }
-        return seen.enough().contains(limit.ad)
+        return seen.enough().contains(contextual?.cap.ad ?? limit.ad)
     }
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
         guard let app, testing == nil, !ad.isTest, await permitted() else { return }
+        if let contextual {
+            if event == .shown, contextual.accepts(ad) { seen.shown(contextual.cap) }
+            return
+        }
         let video = event != .shown && event != .viewed
         guard !video || ad.video != nil else { return }
         var finalStatus: Int?
@@ -201,6 +232,7 @@ public final class TapCactus: @unchecked Sendable {
 
     /// Where a tap leads. It names the showing, so that only a tap on an ad that was really shown counts.
     func address(of ad: TapCactusAd, showing: UUID) -> URL {
+        if let contextual { return contextual.destination }
         guard var parts = URLComponents(url: ad.link, resolvingAgainstBaseURL: false) else { return ad.link }
         parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "v" } + [URLQueryItem(name: "v", value: showing.uuidString.lowercased())]
         return parts.url ?? ad.link
@@ -209,7 +241,7 @@ public final class TapCactus: @unchecked Sendable {
     /// Counts a tap whose link is not opened, because the App Store's sheet was. It asks for the link as the phone's
     /// browser would when an app opens it, up to the advertiser's page, which is not asked for.
     func tapped(_ address: URL) async {
-        guard testing == nil else { return }
+        guard contextual == nil, testing == nil else { return }
         for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard !Task.isCancelled, await permitted() else { return }
