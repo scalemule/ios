@@ -49,6 +49,7 @@ public final class TapCactus: @unchecked Sendable {
 
     let contextual: ContextualHouse?
     let accounting: Bool
+    private let playback: Bool
     let observer: TapCactusObserver?
     private let revenue: TapCactusRevenueObserver?
     @MainActor private var reportedShowings: Set<UUID> = []
@@ -97,7 +98,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    convenience init(app: String, testing: String?, base: URL, contextual: ContextualHouse? = nil, accounting: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+    convenience init(app: String, testing: String?, base: URL, contextual: ContextualHouse? = nil, accounting: Bool = false, playback: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -105,11 +106,12 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), contextual: contextual, accounting: accounting, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), contextual: contextual, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, contextual: ContextualHouse? = nil, accounting: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, contextual: ContextualHouse? = nil, accounting: Bool = false, playback: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         self.contextual = contextual
+        self.playback = playback
         self.accounting = accounting && contextual == nil
         self.observer = contextual == nil ? observer : nil
         self.revenue = contextual == nil && !accounting ? onRevenue : nil
@@ -199,12 +201,12 @@ public final class TapCactus: @unchecked Sendable {
         guard !playable || ad.space == "playable" else { return }
         let video = !playable && event != .shown && event != .viewed
         // Basic accounting excludes detailed playback diagnostics.
-        if accounting && video && event != .videoStart && event != .videoComplete { return }
+        if accounting && !playback && video && event != .videoStart && event != .videoComplete { return }
         guard !video || ad.video != nil else { return }
         var finalStatus: Int?
         if event == .shown, let limit = ad.limit { seen.shown(limit) }
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
-        for wait in (video || playable) ? Array(retries.prefix(1)) : retries {
+        for wait in retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard !Task.isCancelled, await permitted() else { return }
             var fields: [String: Any] = [

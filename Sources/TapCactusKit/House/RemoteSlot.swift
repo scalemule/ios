@@ -15,10 +15,12 @@ public struct TapCactusSlot: Sendable {
     let observer: TapCactusObserver?
     private let onRevenue: TapCactusRevenueObserver?
     private let session: TapCactusSession?
+    private let policy: TapCactusPolicy?
 
     public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>,
                 topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil,
-                session: TapCactusSession? = nil) {
+                session: TapCactusSession? = nil, policy: TapCactusPolicy? = nil) {
+        self.policy = policy
         self.session = session
         self.topics = topics
         self.observer = observer
@@ -47,6 +49,7 @@ public struct TapCactusSlot: Sendable {
         let refreshSeconds: Int?
         var opportunities: [String]? = nil
         var accounting: [String]? = nil
+        var reporting: ReportingRule? = nil
         var firstDownloadAfter: Int? = nil
         var contextual: [String: UUID]? = nil
         var rewardKey: String? = nil
@@ -78,6 +81,15 @@ public struct TapCactusSlot: Sendable {
         guard let d = await current(), d.mode == "network", let spaces = d.accounting, !spaces.isEmpty,
               let start = d.firstDownloadAfter, start > 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(start))
+    }
+
+    /// Refresh independently of ad requests, including while a break is prepared.
+    /// The caller discards prepared items whenever this returns true.
+    @MainActor public func refreshPolicy() async -> Bool {
+        guard let policy else { return false }
+        let d = await current()
+        guard !Task.isCancelled else { return false }
+        return policy.update(d?.mode == "network" ? d?.reporting : nil)
     }
 
     private func current() async -> Decision? {
@@ -148,12 +160,13 @@ public struct TapCactusSlot: Sendable {
                                 allowAccounting: @escaping @MainActor @Sendable () -> Bool = { false },
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
         guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
-        let mode = SlotReporting.resolve(listed: d.accounting?.contains("feed_card") == true,
-                                         accounting: allowAccounting(), detailed: allowNetwork())
+        let listed = d.accounting?.contains("feed_card") == true
+        let authorized = policy?.permission(d.reporting, choice: { allowAccounting() }) ?? allowAccounting
+        let mode = SlotReporting.resolve(listed: listed, accounting: authorized(), detailed: policy == nil && allowNetwork())
         let basic = mode == .accounting
-        let permitted: TapCactus.Permission = basic ? allowAccounting : allowNetwork
+        let permitted: TapCactus.Permission = basic ? authorized : allowNetwork
         if d.mode == "network", mode != .local, permitted() {
-            guard let next = await network(d, accounting: basic, permitted: permitted), permitted(), !Task.isCancelled else { return nil }
+            guard let next = await network(d, accounting: basic, playback: policy != nil && d.reporting?.playback == true && allowNetwork(), permitted: permitted), permitted(), !Task.isCancelled else { return nil }
             // Recheck inventory and pauses on each refresh. Rotating the delivery token
             // alone cannot turn the card already on screen into another paid showing.
             if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
@@ -180,7 +193,7 @@ public struct TapCactusSlot: Sendable {
             let display = session.map(TapCactusSession.Display.init)
             let item = TapCactusHousePresentation(ad: ad, image: image, url: url) { name in
                 display?.record(name)
-                guard d.measure == true, allowHouseCounts() else { return }
+                guard policy == nil, d.measure == true, allowHouseCounts() else { return }
                 Task { if allowHouseCounts() { await count(name, ad: ad) } }
             }
             return TapCactusFill(.house(item), decision: d, flag: flag, suppression: suppression)
@@ -208,8 +221,10 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         let contextual: TapCactus.ContextualHouse?
+        let policyAllows = policy?.permission(d.reporting, choice: { accounting })
+        let authorized: TapCactus.Permission = { allowed() && (policyAllows?() ?? accounting) }
         let mode = SlotReporting.resolve(listed: d.accounting?.contains(kind.rawValue) == true,
-                                         accounting: accounting, detailed: measurement)
+                                         accounting: authorized(), detailed: policy == nil && measurement)
         let basic = mode == .accounting
         if mode != .local {
             contextual = nil
@@ -217,8 +232,8 @@ public struct TapCactusSlot: Sendable {
             guard let house = d.house, let flight = d.contextual?[kind.rawValue] else { return nil }
             contextual = .init(space: kind.rawValue, flight: flight, advertiser: house.title, storeID: house.storeID)
         }
-        let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: basic, topics: topics,
-                               observer: observer, onRevenue: onRevenue, permitted: allowed)
+        let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: basic, playback: policy != nil && d.reporting?.playback == true && measurement, topics: topics,
+                               observer: observer, onRevenue: onRevenue, permitted: basic ? authorized : allowed)
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("TapCactusPlacementLimits", isDirectory: true)
         let limit = PlacementLimit(directory: root, scope: (client.publisherScope ?? "") + "/" + kind.rawValue,
@@ -239,7 +254,7 @@ public struct TapCactusSlot: Sendable {
         return invitation.available ? invitation : nil
     }
 
-    @MainActor private func network(_ d: Decision, accounting: Bool, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+    @MainActor private func network(_ d: Decision, accounting: Bool, playback: Bool, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
         // No developer build, UI test or simulator may consume commercial inventory.
@@ -247,7 +262,7 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, accounting: accounting, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.

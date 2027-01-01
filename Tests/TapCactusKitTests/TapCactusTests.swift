@@ -324,6 +324,24 @@ final class TapCactusTests: XCTestCase {
         XCTAssertFalse(thanked)
     }
 
+    func testRetriedMilestoneKeepsTheShowingAndNeverBecomesAClick() async throws {
+        let ads = kit()
+        let text = "{\"ads\":{\"playable\":\(item())}}"
+        Wire.answer = { _, _ in (200, text) }
+        let found = await ads.ads(for: ["playable"], screen: "result")
+        let ad = try XCTUnwrap(found["playable"])
+        Wire.sent = []
+        let showing = UUID()
+        Wire.answer = { _, _ in (Wire.sent.count == 1 ? 503 : 204, "") }
+        await ads.report(.playableStart, of: ad, showing: showing)
+        XCTAssertEqual(Wire.sent.count, 2)
+        for (path, fields) in Wire.sent {
+            XCTAssertEqual(path, "/api/v1/app/seen")
+            XCTAssertEqual(fields["event"] as? String, "playable_start")
+            XCTAssertEqual(fields["showing"] as? String, showing.uuidString.lowercased())
+        }
+    }
+
     func testTestCodeRejectsLiveInventory() async {
         let ads = kit(testing: "code")
         let answer = "{\"ads\":{\"feed_card\":\(item())}}"
