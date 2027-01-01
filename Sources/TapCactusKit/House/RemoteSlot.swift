@@ -43,6 +43,8 @@ public struct TapCactusSlot: Sendable {
         let measure: Bool?
         let refreshSeconds: Int?
         var opportunities: [String]? = nil
+        var accounting: [String]? = nil
+        var firstDownloadAfter: Int? = nil
         var contextual: [String: UUID]? = nil
         var rewardKey: String? = nil
     }
@@ -65,6 +67,14 @@ public struct TapCactusSlot: Sendable {
         default: return nil
         }
         return d
+    }
+
+    /// Publisher rollout boundary only. It cannot grant consent, override a stored
+    /// preference or turn a general ad request into a measured request.
+    public func accountingStart() async -> Date? {
+        guard let d = await current(), d.mode == "network", let spaces = d.accounting, !spaces.isEmpty,
+              let start = d.firstDownloadAfter, start > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(start))
     }
 
     private func current() async -> Decision? {
@@ -132,15 +142,18 @@ public struct TapCactusSlot: Sendable {
 
     @MainActor public func load(reusing previous: TapCactusFill? = nil,
                                 allowNetwork: @escaping @MainActor @Sendable () -> Bool,
+                                allowAccounting: @escaping @MainActor @Sendable () -> Bool = { false },
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
         guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
-        if d.mode == "network", allowNetwork() {
-            guard let next = await network(d, permitted: allowNetwork), allowNetwork(), !Task.isCancelled else { return nil }
+        let basic = d.accounting?.contains("feed_card") == true && allowAccounting()
+        let permitted: TapCactus.Permission = basic ? allowAccounting : allowNetwork
+        if d.mode == "network", permitted() {
+            guard let next = await network(d, accounting: basic, permitted: permitted), permitted(), !Task.isCancelled else { return nil }
             // Recheck inventory and pauses on each refresh. Rotating the delivery token
             // alone cannot turn the card already on screen into another paid showing.
             if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
                case .network(let old) = previous.content, let (client, first) = old.delivery,
-               client.permitted(), case .network(let fresh) = next.content, let (_, second) = fresh.delivery,
+               client.accounting == basic, client.permitted(), case .network(let fresh) = next.content, let (_, second) = fresh.delivery,
                first.isTest == second.isTest, first.limit == second.limit,
                first.store?.item == second.store?.item, first.store?.source == second.store?.source,
                first.advertiser == second.advertiser, first.headline == second.headline, first.text == second.text,
@@ -177,6 +190,7 @@ public struct TapCactusSlot: Sendable {
     /// direct App Store destination. A voluntary reward still needs playback proof.
     @MainActor public func prepare(_ kind: TapCactusInvitation.Kind, screen: String,
                                    measurement: Bool = true,
+                                   accounting: Bool = false,
                                    allowed: @escaping @MainActor @Sendable () -> Bool) async -> TapCactusInvitation? {
         guard allowed(), let d = await current(), d.mode == "network",
               let property = d.property, let id = UUID(uuidString: property),
@@ -187,13 +201,14 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         let contextual: TapCactus.ContextualHouse?
-        if measurement {
+        let basic = accounting && d.accounting?.contains(kind.rawValue) == true
+        if measurement || basic {
             contextual = nil
         } else {
             guard let house = d.house, let flight = d.contextual?[kind.rawValue] else { return nil }
             contextual = .init(space: kind.rawValue, flight: flight, advertiser: house.title, storeID: house.storeID)
         }
-        let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, topics: topics,
+        let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: basic, topics: topics,
                                observer: observer, onRevenue: onRevenue, permitted: allowed)
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("TapCactusPlacementLimits", isDirectory: true)
@@ -214,7 +229,7 @@ public struct TapCactusSlot: Sendable {
         return invitation.available ? invitation : nil
     }
 
-    @MainActor private func network(_ d: Decision, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+    @MainActor private func network(_ d: Decision, accounting: Bool, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
         // No developer build, UI test or simulator may consume commercial inventory.
@@ -222,7 +237,7 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, accounting: accounting, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.

@@ -25,6 +25,7 @@ public final class TapCactus: @unchecked Sendable {
 
     enum Event: String, Sendable {
         case shown, viewed
+        case playableStart = "playable_start", playableComplete = "playable_complete"
         case videoStart = "video_start", video25 = "video_25", video50 = "video_50"
         case video75 = "video_75", videoComplete = "video_complete", videoError = "video_error"
     }
@@ -47,6 +48,7 @@ public final class TapCactus: @unchecked Sendable {
     }
 
     let contextual: ContextualHouse?
+    let accounting: Bool
     let observer: TapCactusObserver?
     private let revenue: TapCactusRevenueObserver?
     @MainActor private var reportedShowings: Set<UUID> = []
@@ -95,7 +97,7 @@ public final class TapCactus: @unchecked Sendable {
         self.init(app: id.uuidString, testing: testing, base: origin)
     }
 
-    convenience init(app: String, testing: String?, base: URL, contextual: ContextualHouse? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+    convenience init(app: String, testing: String?, base: URL, contextual: ContextualHouse? = nil, accounting: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         // Nothing of one ad reaches the next: no cookies, no stored answers.
         let plain = URLSessionConfiguration.ephemeral
         plain.httpCookieAcceptPolicy = .never
@@ -103,20 +105,21 @@ public final class TapCactus: @unchecked Sendable {
         plain.timeoutIntervalForRequest = 10
         // The same words from every phone, in place of the app's name, its version and the system's.
         plain.httpAdditionalHeaders = ["User-Agent": base == Self.site ? "TapCactusKit (iPhone)" : "ScaleMuleAds (iPhone)"]
-        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), contextual: contextual, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
+        self.init(app: app, testing: testing, base: base, session: URLSession(configuration: plain), contextual: contextual, accounting: accounting, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted)
     }
 
-    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, contextual: ContextualHouse? = nil, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
+    init(app: String, testing: String?, base: URL, session: URLSession, retries: [Double] = [0, 3, 15], seen: SeenToday? = nil, contextual: ContextualHouse? = nil, accounting: Bool = false, topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil, permitted: @escaping Permission = { true }) {
         self.contextual = contextual
+        self.accounting = accounting && contextual == nil
         self.observer = contextual == nil ? observer : nil
-        self.revenue = contextual == nil ? onRevenue : nil
-        self.topics = contextual == nil ? topics : []
+        self.revenue = contextual == nil && !accounting ? onRevenue : nil
+        self.topics = contextual == nil && !accounting ? topics : []
         self.permitted = permitted
         self.retries = retries
         self.app = UUID(uuidString: app)
         // Keep local-only frequency limits out of future measured requests, even after opt-in.
         let file = SeenToday.file(of: self.app, network: base)
-        self.seen = seen ?? SeenToday(file: contextual == nil ? file : file?.appendingPathExtension("local"))
+        self.seen = seen ?? SeenToday(file: contextual != nil ? file?.appendingPathExtension("local") : accounting ? file?.appendingPathExtension("counts") : file)
         self.testing = testing
         self.base = base
         self.session = session
@@ -141,9 +144,14 @@ public final class TapCactus: @unchecked Sendable {
             guard requested == [contextual.space], testing != nil || !seen.enough().contains(contextual.cap.ad) else { return [:] }
         }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
+        if accounting {
+            guard requested.count == 1, ["feed_card", "app_open", "interstitial", "rewarded", "playable"].contains(requested[0]),
+                  ["today", "result"].contains(screen) else { return [:] }
+            body["app_accounting"] = true
+        }
         if !topics.isEmpty { body["topics"] = topics.map(\.rawValue).sorted() }
         if let testing { body["test"] = testing }
-        let enough = contextual == nil ? seen.enough() : []
+        let enough = contextual == nil && !accounting ? seen.enough() : []
         if !enough.isEmpty { body["seen_enough"] = enough }
         guard !Task.isCancelled, await permitted() else { return [:] }
         let response = await send("api/v1/app/ads", body)
@@ -158,7 +166,16 @@ public final class TapCactus: @unchecked Sendable {
         let context = TapCactusAd.RequestContext(screen: screen, spaces: requested, system: system,
                                                   excludedAds: enough.count)
         let result = answer.ads(from: base, context: context).filter {
-            spaces.contains($0.key) && (contextual?.accepts($0.value) ?? true)
+            guard spaces.contains($0.key), contextual?.accepts($0.value) ?? true else { return false }
+            if $0.value.isTest { return true }
+            guard (answer.ads[$0.key]?.app_accounting == true) == accounting else { return false }
+            if accounting {
+                let ad = $0.value
+                guard let cap = ad.limit, ad.store == nil, !seen.enough().contains(cap.ad) else { return false }
+                let path = "api/v1/app/go/" + ad.id.uuidString.lowercased()
+                return ad.link.absoluteString == base.appendingPathComponent(path).absoluteString + "?app=" + app.uuidString.lowercased()
+            }
+            return true
         }
         await observer?(result.isEmpty ? .noFill : .available(test: testing != nil, count: result.count))
         return result
@@ -178,12 +195,16 @@ public final class TapCactus: @unchecked Sendable {
             if event == .shown, contextual.accepts(ad) { seen.shown(contextual.cap) }
             return
         }
-        let video = event != .shown && event != .viewed
+        let playable = event == .playableStart || event == .playableComplete
+        guard !playable || ad.space == "playable" else { return }
+        let video = !playable && event != .shown && event != .viewed
+        // Basic accounting excludes detailed playback diagnostics.
+        if accounting && video && event != .videoStart && event != .videoComplete { return }
         guard !video || ad.video != nil else { return }
         var finalStatus: Int?
         if event == .shown, let limit = ad.limit { seen.shown(limit) }
         // Said again when it did not arrive: a view and a tap count only for an ad that was shown.
-        for wait in video ? Array(retries.prefix(1)) : retries {
+        for wait in (video || playable) ? Array(retries.prefix(1)) : retries {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard !Task.isCancelled, await permitted() else { return }
             var fields: [String: Any] = [
