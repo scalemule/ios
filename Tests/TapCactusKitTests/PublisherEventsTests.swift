@@ -2,6 +2,16 @@ import XCTest
 @testable import TapCactusKit
 
 final class PublisherEventsTests: XCTestCase {
+    func testNaturalEndBetweenPollsDeliversRemainingMilestonesExactlyOnce() {
+        var video = VideoProgress()
+        XCTAssertEqual(video.sample(seconds: 5, duration: 8), [.videoStart, .video25, .video50])
+        XCTAssertEqual(video.finish(failed: false), [.video75, .videoComplete])
+        XCTAssertEqual(video.finish(failed: false), [])
+        var interrupted = VideoProgress()
+        _ = interrupted.sample(seconds: 5, duration: 8)
+        XCTAssertEqual(interrupted.finish(failed: true), [.videoError])
+    }
+
     func testMilestonesAreMonotoneAndReplayDoesNotCreateAnotherCompletion() {
         var video = VideoProgress()
         XCTAssertEqual(video.sample(seconds: 0, duration: 8), [])

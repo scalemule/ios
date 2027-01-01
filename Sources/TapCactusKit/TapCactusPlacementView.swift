@@ -224,7 +224,8 @@ import UIKit
         if let art = item.art {
             if let url = item.movie {
                 ZStack {
-                    PlayerSurface(url: url, wanted: wantsVideo && phase == .active && !why && !reporting, milestone: milestone) { status in
+                    PlayerSurface(url: url, wanted: wantsVideo && phase == .active && !why && !reporting,
+                                  permitted: { item.delivery?.0.permitted() ?? item.proof }, milestone: milestone) { status in
                         playback = status
                         if status == .ended || status == .failed { wantsVideo = false }
                     }

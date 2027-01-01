@@ -167,6 +167,9 @@ public struct TapCactusSlot: Sendable {
         return nil
     }
 
+    /// The publisher flag is a master stop for all network access. Keep its
+    /// network decision active and turn the inline placement off at the
+    /// planner to serve only the independently selected opportunities.
     /// Prepare only when the host is at an eligible break. Ordinary feed inventory
     /// can never be used for these placements. The host owns the presentation.
     @MainActor public func prepare(_ kind: TapCactusInvitation.Kind, screen: String,

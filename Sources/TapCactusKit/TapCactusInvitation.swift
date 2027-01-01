@@ -127,6 +127,13 @@ import CryptoKit
                                      onBonus: @escaping (UUID) -> Void) -> some View {
         if consumed {
             makeView(onHide: onHide, onReportFailure: onReportFailure, onBonus: onBonus)
+                .task {
+                    while !Task.isCancelled {
+                        guard self.item.delivery?.0.permitted() == true else { self.close(); onHide(); return }
+                        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    }
+                }
+                .onDisappear { self.close() }
         }
     }
 
