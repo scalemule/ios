@@ -114,6 +114,7 @@ struct AdsAnswer: Decodable {
         let picture: Picture?
         let logo: Picture?
         let video: Video?
+        let app_accounting: Bool?
         let link: String
         let limit: Limit?
         let store: Store?

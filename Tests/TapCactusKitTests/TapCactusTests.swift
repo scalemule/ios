@@ -45,6 +45,37 @@ final class TapCactusTests: XCTestCase {
         """
     }
 
+    func testCountingDoesNotTransmitHistoryOrTopicsAndRequiresMatchingServerPolicy() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let seen = SeenToday(file: nil)
+        seen.shown(.init(ad: UUID().uuidString, aDay: 1))
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+            session: URLSession(configuration: config), seen: seen, accounting: true, topics: [.pets])
+        let link = "https://ads.example.test/api/v1/app/go/" + delivery + "?app=" + app.lowercased()
+        let raw = item(link: link)
+        let capped = raw.replacingOccurrences(of: #""later":"#, with: #""app_accounting":true,"limit":{"ad":"\#(UUID())","a_day":1},"later":"#)
+        for bad in [raw, capped.replacingOccurrences(of: link, with: link + "&extra=x")] {
+            Wire.answer = { _, _ in (200, #"{"ads":{"playable":\#(bad)}}"#) }
+            let invalid = await client.ads(for: ["playable"], screen: "result")
+            XCTAssertTrue(invalid.isEmpty)
+        }
+        Wire.answer = { _, _ in (200, #"{"ads":{"playable":\#(capped)}}"#) }
+        let items = await client.ads(for: ["playable"], screen: "result")
+        let ad = try XCTUnwrap(items["playable"])
+        let showing = UUID()
+        for event: TapCactus.Event in [.shown, .viewed, .playableStart, .playableComplete, .videoStart] {
+            await client.report(event, of: ad, showing: showing)
+        }
+        XCTAssertEqual(Set(Wire.sent[0].1.keys), ["app", "spaces", "screen", "system", "app_accounting"])
+        XCTAssertEqual(Wire.sent.compactMap { $0.1["event"] as? String }, ["shown","viewed","playable_start","playable_complete"])
+        XCTAssertEqual(Set(Wire.sent.compactMap { $0.1["showing"] as? String }), [showing.uuidString.lowercased()])
+        XCTAssertFalse(Wire.sent.contains { $0.1["estimate"] != nil })
+        let again = await client.ads(for: ["playable"], screen: "result")
+        XCTAssertTrue(again.isEmpty)
+    }
+
     func testContextualHouseDeliveryIsLocalOnlyAfterSelection() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]

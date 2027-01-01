@@ -189,7 +189,7 @@ import UIKit
             copy
         }
         if invitation?.kind == .playable, let image = item.art {
-            SlidePreview(image: image).padding(.top, 12)
+            SlidePreview(image: image) { item.report($0) }.padding(.top, 12)
         } else if !item.gallery.isEmpty {
             HStack(spacing: 7) {
                 ForEach(item.gallery.indices, id: \.self) { index in

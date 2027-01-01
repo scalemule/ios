@@ -20,6 +20,7 @@ import SwiftUI
 
 struct SlidePreview: View {
     let image: UIImage
+    let milestone: (TapCactus.Event) -> Void
     @State private var board = SlideBoard()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -33,7 +34,10 @@ struct SlidePreview: View {
                     ForEach(0..<9, id: \.self) { tile in
                         if let index = board.tiles.firstIndex(of: tile), tile != 8 || board.solved {
                             Button {
+                                guard board.movable(index) else { return }
                                 withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) { board.slide(index) }
+                                if board.moves == 1 { milestone(.playableStart) }
+                                if board.solved { milestone(.playableComplete) }
                             } label: {
                                 Image(uiImage: image).resizable().scaledToFill()
                                     .frame(width: side, height: side).clipped()
