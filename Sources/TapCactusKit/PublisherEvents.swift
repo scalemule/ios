@@ -40,7 +40,9 @@ struct VideoProgress {
         guard !terminal else { return [] }
         terminal = true
         if failed { return [.videoError] }
-        return started ? [.videoComplete] : []
+        guard started else { return [] }
+        // The end notification can run between the last two timer samples.
+        return Array(Self.steps.dropFirst(next)) + [.videoComplete]
     }
 }
 

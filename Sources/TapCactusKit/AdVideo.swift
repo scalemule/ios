@@ -26,7 +26,7 @@ struct AdVideo: View {
     var body: some View {
         ZStack {
             Color(uiColor: .tertiarySystemFill)
-            PlayerSurface(url: video.url, wanted: wanted, milestone: milestone) { state = $0; if $0 == .ended || $0 == .failed { wanted = false } }
+            PlayerSurface(url: video.url, wanted: wanted, permitted: ads.permitted, milestone: milestone) { state = $0; if $0 == .ended || $0 == .failed { wanted = false } }
             if state != .playing { Picture(url: picture.url, ads: ads) }
         }
         .aspectRatio(Self.shape(video), contentMode: .fit)
@@ -57,10 +57,11 @@ struct AdVideo: View {
 struct PlayerSurface: UIViewRepresentable {
     let url: URL
     let wanted: Bool
+    let permitted: TapCactus.Permission
     let milestone: (TapCactus.Event) -> Void
     let say: (AdVideo.Playback) -> Void
 
-    func makeUIView(context: Context) -> PlayerView { PlayerView(url: url, milestone: milestone, say: say) }
+    func makeUIView(context: Context) -> PlayerView { PlayerView(url: url, permitted: permitted, milestone: milestone, say: say) }
     func updateUIView(_ view: PlayerView, context: Context) {
         view.say = say
         view.wanted = wanted
@@ -73,6 +74,7 @@ final class PlayerView: SightView {
     var say: (AdVideo.Playback) -> Void
     var wanted = false { didSet { if wanted != oldValue { look() } } }
     private let url: URL
+    private let permitted: TapCactus.Permission
     private var player: AVPlayer?
     private var timer: Timer?
     private var told = AdVideo.Playback.waiting
@@ -81,7 +83,8 @@ final class PlayerView: SightView {
     private var progress = VideoProgress()
     private let milestone: (TapCactus.Event) -> Void
 
-    init(url: URL, milestone: @escaping (TapCactus.Event) -> Void, say: @escaping (AdVideo.Playback) -> Void) {
+    init(url: URL, permitted: @escaping TapCactus.Permission, milestone: @escaping (TapCactus.Event) -> Void, say: @escaping (AdVideo.Playback) -> Void) {
+        self.permitted = permitted
         self.milestone = milestone
         self.url = url
         self.say = say
@@ -110,6 +113,7 @@ final class PlayerView: SightView {
     static func plays(wanted: Bool, share: Double) -> Bool { wanted && share >= 0.5 }
 
     private func look() {
+        guard permitted() else { end(); return }
         if told == .failed { return }
         if player?.currentItem?.status == .failed { return tell(.failed) }
         guard Self.plays(wanted: wanted, share: onScreen()) else {
