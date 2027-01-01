@@ -45,6 +45,55 @@ final class TapCactusTests: XCTestCase {
         """
     }
 
+    func testContextualHouseDeliveryIsLocalOnlyAfterSelection() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let house = TapCactus.ContextualHouse(space: "interstitial", flight: UUID(), advertiser: "Bay Area Paw", storeID: 123)
+        let seen = SeenToday(file: nil)
+        seen.shown(.init(ad: UUID().uuidString, aDay: 1))
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+                               session: URLSession(configuration: config), seen: seen, contextual: house,
+                               topics: [.pets], observer: { _ in XCTFail("Unexpected telemetry") })
+        let limited = item().replacingOccurrences(of: #""later":"#, with: #""limit":{"ad":"\#(house.flight)","a_day":1},"later":"#)
+        let text = #"{"ads":{"interstitial":\#(limited)}}"#
+        Wire.answer = { _, _ in (200, text) }
+        let result = await client.ads(for: [house.space], screen: "result")
+        let ad = try XCTUnwrap(result[house.space])
+        XCTAssertFalse(client.isEnough(of: ad))
+        let showing = UUID()
+        for event: TapCactus.Event in [.shown, .viewed, .videoStart, .video25, .video50, .video75, .videoComplete, .videoError] {
+            await client.report(event, of: ad, showing: showing)
+        }
+        XCTAssertEqual(client.address(of: ad, showing: showing).absoluteString, "https://apps.apple.com/app/id123")
+        await client.tapped(ad.link)
+        XCTAssertTrue(client.isEnough(of: ad))
+        let capped = await client.ads(for: [house.space], screen: "result")
+        XCTAssertTrue(capped.isEmpty)
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads"])
+        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.first).1.keys), ["app", "spaces", "screen", "system"])
+    }
+
+    func testContextualHouseDeliveryRejectsDifferentOrUncappedFlights() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let house = TapCactus.ContextualHouse(space: "playable", flight: UUID(), advertiser: "Bay Area Paw", storeID: 123)
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+                               session: URLSession(configuration: config), seen: SeenToday(file: nil), contextual: house)
+        let wrong = await client.ads(for: ["feed_card"], screen: "result")
+        XCTAssertTrue(wrong.isEmpty)
+        XCTAssertTrue(Wire.sent.isEmpty)
+        let limited = item().replacingOccurrences(of: #""later":"#, with: #""limit":{"ad":"\#(house.flight)","a_day":1},"later":"#)
+        for bad in [item(), limited.replacingOccurrences(of: house.flight.uuidString, with: UUID().uuidString),
+                    limited.replacingOccurrences(of: "Bay Area Paw", with: "Someone else"),
+                    limited.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":3"#)] {
+            Wire.answer = { _, _ in (200, #"{"ads":{"playable":\#(bad)}}"#) }
+            let result = await client.ads(for: [house.space], screen: "result")
+            XCTAssertTrue(result.isEmpty)
+        }
+    }
+
     func testAsksOnceForAScreenAndSaysNothingAboutThePhone() async {
         let ads = kit()
         let text = "{\"ads\":{\"feed_card\":\(item(link: "https://ads.example.test/api/v1/app/go/x?app=1", headline: "Зима 🌵", picture: "https://cdn.example.test/a.jpg"))}}"
