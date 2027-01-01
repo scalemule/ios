@@ -14,9 +14,12 @@ public struct TapCactusSlot: Sendable {
     let topics: Set<TapCactusTopic>
     let observer: TapCactusObserver?
     private let onRevenue: TapCactusRevenueObserver?
+    private let session: TapCactusSession?
 
     public init(publishableKey: String, flag: String, placement: String, artworkHosts: Set<String>,
-                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil) {
+                topics: Set<TapCactusTopic> = [], observer: TapCactusObserver? = nil, onRevenue: TapCactusRevenueObserver? = nil,
+                session: TapCactusSession? = nil) {
+        self.session = session
         self.topics = topics
         self.observer = observer
         self.onRevenue = onRevenue
@@ -145,9 +148,11 @@ public struct TapCactusSlot: Sendable {
                                 allowAccounting: @escaping @MainActor @Sendable () -> Bool = { false },
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
         guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
-        let basic = d.accounting?.contains("feed_card") == true && allowAccounting()
+        let mode = SlotReporting.resolve(listed: d.accounting?.contains("feed_card") == true,
+                                         accounting: allowAccounting(), detailed: allowNetwork())
+        let basic = mode == .accounting
         let permitted: TapCactus.Permission = basic ? allowAccounting : allowNetwork
-        if d.mode == "network", permitted() {
+        if d.mode == "network", mode != .local, permitted() {
             guard let next = await network(d, accounting: basic, permitted: permitted), permitted(), !Task.isCancelled else { return nil }
             // Recheck inventory and pauses on each refresh. Rotating the delivery token
             // alone cannot turn the card already on screen into another paid showing.
@@ -172,7 +177,9 @@ public struct TapCactusSlot: Sendable {
             guard !UserDefaults.standard.bool(forKey: suppression),
                   let image = await thumbnail(art), !Task.isCancelled,
                   !UserDefaults.standard.bool(forKey: suppression) else { return nil }
+            let display = session.map(TapCactusSession.Display.init)
             let item = TapCactusHousePresentation(ad: ad, image: image, url: url) { name in
+                display?.record(name)
                 guard d.measure == true, allowHouseCounts() else { return }
                 Task { if allowHouseCounts() { await count(name, ad: ad) } }
             }
@@ -201,8 +208,10 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         let contextual: TapCactus.ContextualHouse?
-        let basic = accounting && d.accounting?.contains(kind.rawValue) == true
-        if measurement || basic {
+        let mode = SlotReporting.resolve(listed: d.accounting?.contains(kind.rawValue) == true,
+                                         accounting: accounting, detailed: measurement)
+        let basic = mode == .accounting
+        if mode != .local {
             contextual = nil
         } else {
             guard let house = d.house, let flight = d.contextual?[kind.rawValue] else { return nil }
@@ -224,6 +233,7 @@ public struct TapCactusSlot: Sendable {
                   (3...30.5).contains(duration) else { return nil }
         }
         if kind == .playable && item.art == nil { return nil }
+        if !item.proof { item.localDisplay = session.map(TapCactusSession.Display.init) }
         let invitation = TapCactusInvitation(kind: kind, item: item, property: id, limit: limit,
                                              rewardKey: d.rewardKey)
         return invitation.available ? invitation : nil
@@ -245,6 +255,7 @@ public struct TapCactusSlot: Sendable {
         let hash = SHA256.hash(data: Data(stable.utf8)).map { String(format: "%02x", $0) }.joined()
         let suppression = "tapcactus.network.hidden.\(property).\(hash)"
         guard !UserDefaults.standard.bool(forKey: suppression) else { return nil }
+        if !item.proof { item.localDisplay = session.map(TapCactusSession.Display.init) }
         return TapCactusFill(.network(item), decision: d, flag: flag, suppression: suppression)
     }
 }

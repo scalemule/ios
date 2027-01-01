@@ -45,6 +45,35 @@ final class TapCactusTests: XCTestCase {
         """
     }
 
+    #if os(iOS)
+    @MainActor func testWithdrawalKeepsLocalVisibilityButStopsReportingAndNavigation() async throws {
+        @MainActor final class Grant { var current = true }
+        let grant = Grant()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+                               session: URLSession(configuration: config), seen: SeenToday(file: nil),
+                               permitted: { grant.current })
+        let raw = item(picture: "http://invalid.example/banner.jpg")
+        Wire.answer = { _, _ in (200, #"{"ads":{"feed_card":\#(raw)}}"#) }
+        let card = await TapCactusPresentation.prepare(.compact, ads: client, space: "feed_card", screen: "today")
+        let display = try XCTUnwrap(card)
+        let session = TapCactusSession()
+        display.localDisplay = .init(session)
+        grant.current = false
+        for _ in 0..<2 {
+            display.report(.shown)
+            display.report(.viewed)
+            display.visit(place: Place()) { _ in XCTFail("Navigation after withdrawal") }
+        }
+        XCTAssertEqual(session.counts.shown, 1)
+        XCTAssertEqual(session.counts.viewable, 1)
+        XCTAssertEqual(session.counts.tapped, 1)
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads"])
+    }
+    #endif
+
     func testCountingDoesNotTransmitHistoryOrTopicsAndRequiresMatchingServerPolicy() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]

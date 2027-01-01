@@ -38,7 +38,7 @@ public struct TapCactusHouseAd: Decodable, Identifiable, Equatable, Sendable {
         self.event = event
     }
     func record(_ name: String) {
-        if name != "shown" { record("shown") }
+        if name == "viewed" || name == "tap" { record("shown") }
         if sent.insert(name).inserted { event(name) }
     }
 }
