@@ -28,7 +28,7 @@ final class ReportingPolicyTests: XCTestCase {
     @MainActor func testUncertainAgeAndRegionNeverEnableDefaults() async {
         let rule = ReportingRule(version: 1, revision: 2, mode: .regional, until: Int(Date.now.timeIntervalSince1970)+100, playback: false, regions: ["US-CA"])
         for e: TapCactusPolicy.Eligibility in [.restricted, .consentOnly, .reviewedAdult(region: "US-CA"), .reviewedAdult(region: "US-NY")] {
-            let gate = TapCactusPolicy { e }
+            let gate = TapCactusPolicy(eligibility: { e })
             gate.update(rule)
             XCTAssertEqual(gate.allows(rule, choice: nil), e == .reviewedAdult(region: "US-CA"))
             XCTAssertFalse(gate.allows(rule, choice: false))
@@ -44,11 +44,21 @@ final class ReportingPolicyTests: XCTestCase {
         let initial = ReportingRule(version: 1, revision: 4, mode: .consent, until: end, playback: false, regions: [])
         let stop = ReportingRule(version: 1, revision: 5, mode: .disabled, until: end, playback: false, regions: [])
         let gate = TapCactusPolicy(revisionScope: "one", storage: defaults)
+        let sibling = TapCactusPolicy(revisionScope: "one", storage: defaults)
+        let unopened = TapCactusPolicy(revisionScope: "one", storage: defaults)
         gate.update(initial)
+        sibling.update(initial)
         let pending = gate.permission(initial) { true }
         XCTAssertTrue(pending())
+        let retry = sibling.permission(initial) { true }
+        XCTAssertTrue(retry())
         gate.update(stop)
         XCTAssertFalse(pending())
+        XCTAssertFalse(retry())
+        sibling.update(initial)
+        unopened.update(initial)
+        XCTAssertFalse(sibling.allows(initial, choice: true))
+        XCTAssertFalse(unopened.allows(initial, choice: true))
         let relaunched = TapCactusPolicy(revisionScope: "one", storage: defaults)
         for revision in [4, 5, 6] {
             let proposed = ReportingRule(version: 1, revision: revision, mode: .consent, until: end, playback: false, regions: [])

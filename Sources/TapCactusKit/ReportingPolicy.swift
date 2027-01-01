@@ -46,7 +46,6 @@ struct ReportingRule: Codable, Equatable, Sendable {
     private var newest: ReportingRule?
     private let revisionKey: String?
     private let storage: UserDefaults
-    private var invalidCheckpoint = false
     private var active: ReportingRule?
     private var generation = UUID()
     private var deadline = ContinuousClock.now
@@ -61,21 +60,27 @@ struct ReportingRule: Codable, Equatable, Sendable {
         self.hasSavedChoice = hasSavedChoice
         self.storage = storage
         revisionKey = revisionScope.map { "TapCactus.policy.v1." + $0 }
-        if let revisionKey, let stored = storage.object(forKey: revisionKey) {
-            if let data = stored as? Data, let rule = try? JSONDecoder().decode(ReportingRule.self, from: data),
-               rule.valid(at: Date(timeIntervalSince1970: 0)) {
-                newest = rule
-            } else {
-                invalidCheckpoint = true
-            }
-        }
+    }
+
+    // A sibling slot can revoke this lease. Always compare shared and local
+    // versions on the main actor, including before an already scheduled retry.
+    private func reconcile() -> Bool {
+        guard let revisionKey else { return true }
+        guard let stored = storage.object(forKey: revisionKey) else { return newest == nil }
+        guard let data = stored as? Data,
+              let rule = try? JSONDecoder().decode(ReportingRule.self, from: data),
+              rule.valid(at: Date(timeIntervalSince1970: 0)),
+              newest.map({ rule == $0 || rule.revision > $0.revision }) ?? true
+        else { return false }
+        newest = rule
+        return true
     }
 
     @discardableResult
     func update(_ rule: ReportingRule?, at now: Date = .now) -> Bool {
         let previous = active
         let expired = previous != nil && ContinuousClock.now >= deadline
-        if !invalidCheckpoint, let rule, rule.valid(at: now),
+        if reconcile(), let rule, rule.valid(at: now),
            newest.map({ rule == $0 || rule.revision > $0.revision }) ?? true {
             if let revisionKey, rule != newest {
                 guard let data = try? JSONEncoder().encode(rule) else {
@@ -96,7 +101,7 @@ struct ReportingRule: Codable, Equatable, Sendable {
     }
 
     func allows(_ rule: ReportingRule?, choice: Bool?, at now: Date = .now) -> Bool {
-        guard let rule, active == rule, .now < deadline, rule.valid(at: now),
+        guard let rule, reconcile(), newest == rule, active == rule, .now < deadline, rule.valid(at: now),
               rule.mode != .disabled else { return false }
         let scope = eligibility()
         guard scope != .restricted else { return false }
