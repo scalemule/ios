@@ -49,7 +49,7 @@ enum SlotReporting: Equatable {
     case local, accounting, detailed
 
     static func resolve(listed: Bool, accounting: Bool, detailed: Bool) -> Self {
-        if listed && accounting { return .accounting }
+        if listed { return accounting ? .accounting : .local }
         return detailed ? .detailed : .local
     }
 }

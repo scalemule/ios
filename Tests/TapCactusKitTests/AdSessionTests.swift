@@ -5,6 +5,7 @@ final class AdSessionTests: XCTestCase {
     func testAdCountsDoNotNeedOptionalAnalytics() {
         for listed in [false,true] {
             XCTAssertEqual(SlotReporting.resolve(listed: listed, accounting: false, detailed: false), .local)
+            XCTAssertEqual(SlotReporting.resolve(listed: listed, accounting: false, detailed: true), listed ? .local : .detailed)
             XCTAssertEqual(SlotReporting.resolve(listed: listed, accounting: true, detailed: false), listed ? .accounting : .local)
             XCTAssertEqual(SlotReporting.resolve(listed: listed, accounting: true, detailed: true), listed ? .accounting : .detailed)
         }
