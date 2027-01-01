@@ -2,8 +2,8 @@ import Foundation
 
 /// Read exclusively from the publisher's scoped production Flag. It sets a ceiling,
 /// never an opt-in. The host supplies the choice again for every presentation.
-struct ReportingRule: Decodable, Equatable, Sendable {
-    enum Mode: String, Decodable, Sendable { case disabled, consent, regional }
+struct ReportingRule: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, Sendable { case disabled, consent, regional }
     let version: Int
     let revision: Int
     let mode: Mode
@@ -14,8 +14,20 @@ struct ReportingRule: Decodable, Equatable, Sendable {
     func valid(at now: Date) -> Bool {
         version == 1 && revision > 0 && Double(until) > now.timeIntervalSince1970 &&
         regions.count <= 100 && Set(regions).count == regions.count &&
-        regions.allSatisfy { (2...8).contains($0.utf8.count) && $0.utf8.allSatisfy { (65...90).contains($0) || $0 == 45 } } &&
+        regions.allSatisfy(Self.regionCode) &&
         ((mode == .regional) == !regions.isEmpty)
+    }
+
+    // Exact country or subdivision, no prefix matching or implicit country fallback.
+    private static func regionCode(_ code: String) -> Bool {
+        let parts = code.split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), let country = parts.first,
+              country.utf8.count == 2, country.utf8.allSatisfy({ (65...90).contains($0) })
+        else { return false }
+        return parts.dropFirst().allSatisfy {
+            (1...3).contains($0.utf8.count) &&
+            $0.utf8.allSatisfy { (65...90).contains($0) || (48...57).contains($0) }
+        }
     }
 }
 
@@ -32,22 +44,47 @@ struct ReportingRule: Decodable, Equatable, Sendable {
     private let eligibility: @MainActor @Sendable () -> Eligibility
     private let hasSavedChoice: @MainActor @Sendable () -> Bool
     private var newest: ReportingRule?
+    private let revisionKey: String?
+    private let storage: UserDefaults
+    private var invalidCheckpoint = false
     private var active: ReportingRule?
     private var generation = UUID()
     private var deadline = ContinuousClock.now
 
-    public init(hasSavedChoice: @escaping @MainActor @Sendable () -> Bool = { true },
+    /// A stable, publisher-scoped configuration name (never a person or device).
+    /// Persist only the published rule as an anti-rollback checkpoint. A cold
+    /// launch still needs a live policy and a fresh, independent authorization.
+    public init(revisionScope: String? = nil, storage: UserDefaults = .standard,
+                hasSavedChoice: @escaping @MainActor @Sendable () -> Bool = { true },
                 eligibility: @escaping @MainActor @Sendable () -> Eligibility = { .consentOnly }) {
         self.eligibility = eligibility
         self.hasSavedChoice = hasSavedChoice
+        self.storage = storage
+        revisionKey = revisionScope.map { "TapCactus.policy.v1." + $0 }
+        if let revisionKey, let stored = storage.object(forKey: revisionKey) {
+            if let data = stored as? Data, let rule = try? JSONDecoder().decode(ReportingRule.self, from: data),
+               rule.valid(at: Date(timeIntervalSince1970: 0)) {
+                newest = rule
+            } else {
+                invalidCheckpoint = true
+            }
+        }
     }
 
     @discardableResult
     func update(_ rule: ReportingRule?, at now: Date = .now) -> Bool {
         let previous = active
         let expired = previous != nil && ContinuousClock.now >= deadline
-        if let rule, rule.valid(at: now),
+        if !invalidCheckpoint, let rule, rule.valid(at: now),
            newest.map({ rule == $0 || rule.revision > $0.revision }) ?? true {
+            if let revisionKey, rule != newest {
+                guard let data = try? JSONEncoder().encode(rule) else {
+                    active = nil
+                    generation = UUID()
+                    return true
+                }
+                storage.set(data, forKey: revisionKey)
+            }
             newest = rule
             active = rule
             deadline = .now.advanced(by: .seconds(150))
@@ -60,9 +97,11 @@ struct ReportingRule: Decodable, Equatable, Sendable {
 
     func allows(_ rule: ReportingRule?, choice: Bool?, at now: Date = .now) -> Bool {
         guard let rule, active == rule, .now < deadline, rule.valid(at: now),
-              rule.mode != .disabled, eligibility() != .restricted else { return false }
+              rule.mode != .disabled else { return false }
+        let scope = eligibility()
+        guard scope != .restricted else { return false }
         if let choice { return choice }
-        guard rule.mode == .regional, case .reviewedAdult(let region) = eligibility() else { return false }
+        guard rule.mode == .regional, case .reviewedAdult(let region) = scope else { return false }
         return rule.regions.contains(region)
     }
 
