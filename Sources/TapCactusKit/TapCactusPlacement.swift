@@ -24,6 +24,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
     let mediaAspect: CGFloat
     let delivery: (TapCactus, TapCactusAd)?
     var proof: Bool { delivery?.1.isTest ?? true }
+    var localDisplay: TapCactusSession.Display?
     private var reported = Set<String>()
     private var opened = false
 
@@ -102,6 +103,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
         guard let (client, ad) = delivery, !proof, client.permitted() else { return }
         let name = event.rawValue
         guard reported.insert(name).inserted else { return }
+        localDisplay?.record(name)
         Task { await client.report(event, of: ad, showing: id) }
     }
 
@@ -109,6 +111,7 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
         guard !opened, let (client, ad) = delivery, !proof, client.permitted() else { return }
         opened = true
         report(.shown)
+        localDisplay?.record("tap")
         let url = client.address(of: ad, showing: id)
         // A contextual invitation must not enter the attributed StoreKit path.
         let store = client.contextual == nil ? ad.store : nil
