@@ -24,24 +24,34 @@ public struct TapCactusSlot: Sendable {
         nonisolated init() {}
         private var active: Decision?
         private var observed = false
-        private var generation = UUID()
-        private var pending: UUID?
+        private(set) var generation = UUID()
+        private var started: UInt64 = 0
+        private var committed: UInt64 = 0
+        private var reusableUntil = ContinuousClock.now
         var mode: InlineMode { active?.modeForInline ?? .off }
 
-        func begin() -> UUID {
-            let id = UUID()
-            pending = id
-            return id
+        func begin() -> UInt64 {
+            started += 1
+            return started
         }
 
-        func commit(_ decision: Decision?, for id: UUID) -> Bool? {
-            guard pending == id else { return nil }
-            pending = nil
+        func commit(_ decision: Decision?, for id: UInt64) -> Bool? {
+            // A cancelled refresh never commits. It must not suppress an
+            // earlier in-flight response that could contain a revocation.
+            guard id > committed, id <= started else { return nil }
+            committed = id
             let changed = active != decision || !observed
-            if changed { generation = UUID() }
+            if changed { retire() }
             observed = true
             active = decision
+            reusableUntil = ContinuousClock.now.advanced(by: .seconds(1))
             return changed
+        }
+
+        func retire() { generation = UUID() }
+
+        func recent(at now: ContinuousClock.Instant = .now) -> Decision? {
+            now < reusableUntil ? active : nil
         }
 
         func ticket(for decision: Decision) -> TapCactus.Permission {
@@ -153,7 +163,18 @@ public struct TapCactusSlot: Sendable {
         let d = await current()
         guard !Task.isCancelled, let changed = delivery.commit(d, for: token) else { return false }
         let revised = policy?.update(d?.mode == "network" ? d?.reporting : nil) ?? false
+        if revised && !changed { delivery.retire() }
         return changed || revised
+    }
+
+    // Share the just-validated response with the immediate batch of
+    // requests. Independent loads still check the server on demand.
+    @MainActor private func forPresentation() async -> Decision? {
+        let issued = delivery.generation
+        if let recent = delivery.recent() { return recent }
+        let result = await current()
+        guard delivery.generation == issued else { return nil }
+        return result
     }
 
     private func current() async -> Decision? {
@@ -223,7 +244,7 @@ public struct TapCactusSlot: Sendable {
                                 allowNetwork: @escaping @MainActor @Sendable () -> Bool,
                                 allowAccounting: @escaping @MainActor @Sendable () -> Bool = { false },
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
-        guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
+        guard let d = await forPresentation(), !Task.isCancelled else { observer?(.disabled); return nil }
         let current = delivery.ticket(for: d)
         guard current(), d.modeForInline == .automatic else { observer?(.disabled); return nil }
         let listed = d.accounting?.contains("feed_card") == true
@@ -247,7 +268,7 @@ public struct TapCactusSlot: Sendable {
         if d.mode == "network" { observer?(.suppressed) }
         // Unmeasured visitors can receive a reviewed first-party card. No paid request.
         if let previous, case .house = previous.content, previous.flag == flag,
-           previous.decision == d, !previous.hidden { return previous }
+           previous.decision == d, previous.generation == delivery.generation, !previous.hidden { return previous }
         if let ad = d.house, let url = ad.destination, let art = URL(string: ad.image) {
             let suppression = "tapcactus.house.hidden.\(space).\(ad.id)"
             guard !UserDefaults.standard.bool(forKey: suppression),
@@ -258,9 +279,10 @@ public struct TapCactusSlot: Sendable {
                 guard current() else { return }
                 display?.record(name)
                 guard policy == nil, d.measure == true, allowHouseCounts() else { return }
-                Task { if allowHouseCounts() { await count(name, ad: ad) } }
+                Task { if current() && allowHouseCounts() { await count(name, ad: ad) } }
             }
-            return TapCactusFill(.house(item), decision: d, flag: flag, suppression: suppression)
+            return TapCactusFill(.house(item), decision: d, flag: flag, suppression: suppression,
+                                 generation: delivery.generation)
         }
         return nil
     }
@@ -276,7 +298,7 @@ public struct TapCactusSlot: Sendable {
                                    measurement: Bool = true,
                                    accounting: Bool = false,
                                    allowed: @escaping @MainActor @Sendable () -> Bool) async -> TapCactusInvitation? {
-        guard allowed(), let d = await current(), d.mode == "network",
+        guard allowed(), let d = await forPresentation(), d.mode == "network",
               let property = d.property, let id = UUID(uuidString: property),
               d.opportunities?.contains(kind.rawValue) == true, !Task.isCancelled, allowed() else { return nil }
         var test: String?
@@ -332,7 +354,7 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         var current: TapCactusPresentation?
-        if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
+        if let previous, previous.flag == flag, previous.decision == d, previous.generation == delivery.generation, !previous.hidden,
            case .network(let old) = previous.content { current = old }
         guard let property = d.property, let code = d.space,
               let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
@@ -347,7 +369,8 @@ public struct TapCactusSlot: Sendable {
         guard !UserDefaults.standard.bool(forKey: suppression) else { return nil }
         if item === current, let previous { return previous.hidden ? nil : previous }
         if !item.proof { item.localDisplay = session.map(TapCactusSession.Display.init) }
-        return TapCactusFill(.network(item), decision: d, flag: flag, suppression: suppression)
+        return TapCactusFill(.network(item), decision: d, flag: flag, suppression: suppression,
+                                 generation: delivery.generation)
     }
 }
 
@@ -360,9 +383,12 @@ public struct TapCactusSlot: Sendable {
     public let content: Content
     public var refreshDelay: Duration { .seconds(min(60, max(30, decision.refreshSeconds ?? 60))) }
     fileprivate let decision: TapCactusSlot.Decision
+    fileprivate let generation: UUID
     fileprivate let flag, suppression: String
     fileprivate var hidden: Bool { UserDefaults.standard.bool(forKey: suppression) }
-    fileprivate init(_ content: Content, decision: TapCactusSlot.Decision, flag: String, suppression: String) {
+    fileprivate init(_ content: Content, decision: TapCactusSlot.Decision, flag: String, suppression: String,
+                     generation: UUID) {
+        self.generation = generation
         self.content = content
         self.decision = decision
         self.flag = flag
