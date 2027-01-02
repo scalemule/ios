@@ -2,6 +2,56 @@ import XCTest
 @testable import TapCactusKit
 
 final class ReportingPolicyTests: XCTestCase {
+    @MainActor func testGuestLeaseRequiresIndependentCurrentClearance() async throws {
+        @MainActor final class State {
+            var decision: Bool?
+            var clearance: TapCactusPolicy.Eligibility = .consentOnly
+        }
+        let host = State()
+        let gate = TapCactusPolicy(hasSavedChoice: { host.decision != nil }, eligibility: { host.clearance })
+        let end = Int(Date.now.timeIntervalSince1970) + 1200
+        let notice = TapCactusPolicy.GuestPolicy(revision: 12, since: end - 1800, until: end,
+            noticeVersion: 12, noticeSHA256: String(repeating: "a", count: 64))
+        var rule = ReportingRule(version: 1, revision: 12, mode: .consent, until: end,
+                                 playback: false, regions: [], guest: notice)
+        let old = gate.placementPermission(rule) { host.decision }
+        XCTAssertEqual(gate.guestPolicy, notice)
+        XCTAssertFalse(old())
+        host.clearance = .reviewedAdult(region: "US")
+        XCTAssertFalse(old())
+        gate.invalidatePresentations()
+        host.clearance = .reviewedGuest(notice)
+        XCTAssertFalse(old())
+        let fresh = gate.permission(rule) { host.decision }
+        XCTAssertTrue(fresh())
+        XCTAssertTrue(gate.appliesBasicDefault)
+        XCTAssertFalse(gate.appliesRegionalDefault)
+        XCTAssertNil(host.decision)
+        host.decision = false
+        XCTAssertNil(gate.guestPolicy)
+        XCTAssertFalse(gate.appliesBasicDefault)
+        XCTAssertFalse(fresh())
+        host.decision = nil
+        rule = ReportingRule(version: 1, revision: 13, mode: .disabled, until: end, playback: false, regions: [])
+        gate.update(rule)
+        XCTAssertFalse(fresh())
+        XCTAssertNil(gate.guestPolicy)
+        XCTAssertFalse(gate.permission(rule) { true }())
+        let later = TapCactusPolicy.GuestPolicy(revision: 14, since: end - 1800, until: end,
+            noticeVersion: 13, noticeSHA256: String(repeating: "b", count: 64))
+        let changed = ReportingRule(version: 1, revision: 14, mode: .consent, until: end,
+                                    playback: false, regions: [], guest: later)
+        gate.update(changed)
+        XCTAssertFalse(gate.permission(changed) { host.decision }())
+        for mode in [ReportingRule.Mode.disabled, .regional, .consent] {
+            var invalid = ReportingRule(version: 1, revision: 14, mode: mode, until: end, playback: false,
+                                        regions: mode == .regional ? ["US"] : [], guest: notice)
+            XCTAssertFalse(invalid.valid(at: .now))
+            invalid.guest = later
+            XCTAssertEqual(invalid.valid(at: .now), mode == .consent)
+        }
+    }
+
     @MainActor func testPublisherLookupNeedsALiveRegionalLeaseAndNoChoice() async throws {
         @MainActor final class Host {
             var saved = false
