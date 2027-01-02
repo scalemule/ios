@@ -53,6 +53,15 @@ final class SeenToday: @unchecked Sendable {
         if let file, let data = try? JSONEncoder().encode(kept) { try? data.write(to: file, options: .atomic) }
     }
 
+    // Compare today's actual displays against the new plan. A lowered limit
+    // stops the next presentation and an increase never resets the counter.
+    func reached(_ limit: TapCactusAd.Limit) -> Bool {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        turn()
+        return (kept.ads[limit.ad]?.times ?? 0) >= limit.aDay
+    }
+
     /// The ads this person has seen as often as they may today.
     func enough() -> [String] {
         Self.lock.lock()
