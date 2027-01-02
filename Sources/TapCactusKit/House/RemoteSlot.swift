@@ -191,7 +191,7 @@ public struct TapCactusSlot: Sendable {
             }
             return next
         }
-        if d.mode == "network", d.housePool != nil {
+        if policy != nil, d.mode == "network", d.housePool != nil {
             // Selection still belongs to Ads. Never turn a planner no-fill, hidden
             // ad or expired flight into an indefinitely cached Flags card.
             guard let inventory = d.localInventory(for: "feed_card") else { return nil }
