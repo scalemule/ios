@@ -106,6 +106,43 @@ final class TapCactusTests: XCTestCase {
         XCTAssertTrue(again.isEmpty)
     }
 
+    func testServerPoolOnlyOpensTheApprovedStoreForTheSelectedFlight() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let a = UUID(), b = UUID()
+        let routes: [TapCactus.ContextualHouse.Route] = [
+            .init(flight: a, advertiser: "First", storeID: 456),
+            .init(flight: b, advertiser: "Bay Area Paw", storeID: 123)
+        ]
+        XCTAssertNil(TapCactus.ContextualHouse(space: "feed_card", routes: []))
+        XCTAssertNil(TapCactus.ContextualHouse(space: "feed_card", routes: routes + routes))
+        let pool = try XCTUnwrap(TapCactus.ContextualHouse(space: "feed_card", routes: routes))
+        let seen = SeenToday(file: nil)
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+                               session: URLSession(configuration: config), seen: seen, contextual: pool,
+                               accounting: true, topics: [.pets], observer: { _ in XCTFail("Unexpected telemetry") })
+        let limited = item().replacingOccurrences(of: #""later":"#, with: #""limit":{"ad":"\#(b)","a_day":1},"later":"#)
+        let text = #"{"ads":{"feed_card":\#(limited)}}"#
+        let mismatch = text.replacingOccurrences(of: b.uuidString, with: a.uuidString)
+        Wire.answer = { _, _ in (200, mismatch) }
+        let unexpected = await client.ads(for: ["feed_card"], screen: "today")
+        XCTAssertTrue(unexpected.isEmpty)
+        Wire.answer = { _, _ in (200, text) }
+        let result = await client.ads(for: ["feed_card"], screen: "today")
+        let ad = try XCTUnwrap(result["feed_card"])
+        let showing = UUID()
+        XCTAssertFalse(client.accounting)
+        XCTAssertEqual(client.address(of: ad, showing: showing).absoluteString, "https://apps.apple.com/app/id123")
+        await client.report(.shown, of: ad, showing: showing)
+        await client.report(.viewed, of: ad, showing: showing)
+        await client.tapped(ad.link)
+        XCTAssertTrue(client.isEnough(of: ad))
+        XCTAssertEqual(seen.enough(), ["feed:123"])
+        XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads", "/api/v1/app/ads"])
+        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system"])
+    }
+
     func testContextualHouseDeliveryIsLocalOnlyAfterSelection() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]

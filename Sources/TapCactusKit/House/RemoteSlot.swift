@@ -52,7 +52,17 @@ public struct TapCactusSlot: Sendable {
         var reporting: ReportingRule? = nil
         var firstDownloadAfter: Int? = nil
         var contextual: [String: UUID]? = nil
+        var housePool: [String: [TapCactus.ContextualHouse.Route]]? = nil
         var rewardKey: String? = nil
+
+        func localInventory(for slot: String) -> TapCactus.ContextualHouse? {
+            if let housePool {
+                guard let routes = housePool[slot] else { return nil }
+                return .init(space: slot, routes: routes)
+            }
+            guard let house, let flight = contextual?[slot] else { return nil }
+            return .init(space: slot, flight: flight, advertiser: house.title, storeID: house.storeID)
+        }
     }
 
     func decision(_ data: Data, bundle: String) -> Decision? {
@@ -181,6 +191,13 @@ public struct TapCactusSlot: Sendable {
             }
             return next
         }
+        if d.mode == "network", d.housePool != nil {
+            // Selection still belongs to Ads. Never turn a planner no-fill, hidden
+            // ad or expired flight into an indefinitely cached Flags card.
+            guard let inventory = d.localInventory(for: "feed_card") else { return nil }
+            return await network(d, accounting: false, playback: false,
+                                 contextual: inventory, permitted: { !authorized() })
+        }
         if d.mode == "network" { observer?(.suppressed) }
         // Unmeasured visitors can receive a reviewed first-party card. No paid request.
         if let previous, case .house = previous.content, previous.flag == flag,
@@ -229,8 +246,8 @@ public struct TapCactusSlot: Sendable {
         if mode != .local {
             contextual = nil
         } else {
-            guard let house = d.house, let flight = d.contextual?[kind.rawValue] else { return nil }
-            contextual = .init(space: kind.rawValue, flight: flight, advertiser: house.title, storeID: house.storeID)
+            guard let inventory = d.localInventory(for: kind.rawValue) else { return nil }
+            contextual = inventory
         }
         let client = TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: basic, playback: policy != nil && d.reporting?.playback == true && measurement, topics: topics,
                                observer: observer, onRevenue: onRevenue, permitted: basic ? authorized : allowed)
@@ -254,7 +271,8 @@ public struct TapCactusSlot: Sendable {
         return invitation.available ? invitation : nil
     }
 
-    @MainActor private func network(_ d: Decision, accounting: Bool, playback: Bool, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+    @MainActor private func network(_ d: Decision, accounting: Bool, playback: Bool,
+                                    contextual: TapCactus.ContextualHouse? = nil, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
         // No developer build, UI test or simulator may consume commercial inventory.
@@ -262,9 +280,11 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         guard let property = d.property, let code = d.space,
-              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
+              let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
+        if contextual != nil, let house = d.house, ad.advertiser == house.title,
+           UserDefaults.standard.bool(forKey: "tapcactus.house.hidden.\(space).\(house.id)") { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.
         let stable = ad.limit?.ad ?? (ad.advertiser + "\n" + ad.headline)
         let hash = SHA256.hash(data: Data(stable.utf8)).map { String(format: "%02x", $0) }.joined()

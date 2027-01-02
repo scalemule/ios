@@ -32,19 +32,46 @@ public final class TapCactus: @unchecked Sendable {
     /// Unpaid, publisher-approved flights only. Never infer eligibility from a headline,
     /// a returned click URL or the absence of a price in a response.
     struct ContextualHouse: Sendable {
-        let space: String
-        let flight: UUID
-        let advertiser: String
-        let storeID: UInt64
-        var destination: URL { URL(string: "https://apps.apple.com/app/id\(storeID)")! }
-        var cap: TapCactusAd.Limit { .init(ad: String(storeID), aDay: 1) }
-
-        func accepts(_ ad: TapCactusAd) -> Bool {
-            guard storeID > 0, ad.space == space, ad.advertiser == advertiser,
-                  ad.store == nil || ad.store?.item.description == String(storeID) else { return false }
-            // Test delivery is separately authenticated by the server and never clickable.
-            return ad.isTest || ad.limit == .init(ad: flight.uuidString.lowercased(), aDay: 1)
+        struct Route: Codable, Equatable, Sendable {
+            let flight: UUID
+            let advertiser: String
+            let storeID: UInt64
+            var destination: URL { URL(string: "https://apps.apple.com/app/id\(storeID)")! }
+            func cap(in space: String) -> TapCactusAd.Limit {
+                // A Today card must not consume the optional video or break allowance.
+                .init(ad: (space == "feed_card" ? "feed:" : "") + String(storeID), aDay: 1)
+            }
         }
+
+        let space: String
+        let routes: [Route]
+        var flight: UUID { routes[0].flight }
+
+        init(space: String, flight: UUID, advertiser: String, storeID: UInt64) {
+            self.space = space
+            routes = [Route(flight: flight, advertiser: advertiser, storeID: storeID)]
+        }
+
+        init?(space: String, routes: [Route]) {
+            guard (1...24).contains(routes.count),
+                  Set(routes.map(\.flight)).count == routes.count,
+                  routes.allSatisfy({ $0.storeID > 0 && !$0.advertiser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            else { return nil }
+            self.space = space
+            self.routes = routes
+        }
+
+        func route(for ad: TapCactusAd) -> Route? {
+            guard ad.space == space else { return nil }
+            return routes.first { route in
+                route.storeID > 0 && route.advertiser == ad.advertiser &&
+                (ad.store == nil || ad.store?.item.description == String(route.storeID)) &&
+                (ad.isTest || ad.limit == .init(ad: route.flight.uuidString.lowercased(), aDay: 1))
+            }
+        }
+
+        func accepts(_ ad: TapCactusAd) -> Bool { route(for: ad) != nil }
+
     }
 
     let contextual: ContextualHouse?
@@ -143,7 +170,8 @@ public final class TapCactus: @unchecked Sendable {
         let system = await Self.system()
         let requested = Array(Set(spaces)).sorted()
         if let contextual {
-            guard requested == [contextual.space], testing != nil || !seen.enough().contains(contextual.cap.ad) else { return [:] }
+            guard requested == [contextual.space], testing != nil ||
+                contextual.routes.contains(where: { !seen.enough().contains($0.cap(in: contextual.space).ad) }) else { return [:] }
         }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
         if accounting {
@@ -187,14 +215,20 @@ public final class TapCactus: @unchecked Sendable {
     /// again just before an ad is drawn: another screen may have shown it since it was got.
     func isEnough(of ad: TapCactusAd) -> Bool {
         guard let limit = ad.limit, !ad.isTest else { return false }
-        return seen.enough().contains(contextual?.cap.ad ?? limit.ad)
+        if let contextual {
+            guard let route = contextual.route(for: ad) else { return true }
+            return seen.enough().contains(route.cap(in: contextual.space).ad)
+        }
+        return seen.enough().contains(limit.ad)
     }
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
     func report(_ event: Event, of ad: TapCactusAd, showing: UUID) async {
         guard let app, testing == nil, !ad.isTest, await permitted() else { return }
         if let contextual {
-            if event == .shown, contextual.accepts(ad) { seen.shown(contextual.cap) }
+            if event == .shown, let route = contextual.route(for: ad) {
+                seen.shown(route.cap(in: contextual.space))
+            }
             return
         }
         let playable = event == .playableStart || event == .playableComplete
@@ -255,7 +289,10 @@ public final class TapCactus: @unchecked Sendable {
 
     /// Where a tap leads. It names the showing, so that only a tap on an ad that was really shown counts.
     func address(of ad: TapCactusAd, showing: UUID) -> URL {
-        if let contextual { return contextual.destination }
+        if let contextual {
+            // Never use a network redirect on a local-only placement.
+            return contextual.route(for: ad)?.destination ?? URL(string: "about:blank")!
+        }
         guard var parts = URLComponents(url: ad.link, resolvingAgainstBaseURL: false) else { return ad.link }
         parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "v" } + [URLQueryItem(name: "v", value: showing.uuidString.lowercased())]
         return parts.url ?? ad.link
