@@ -26,6 +26,11 @@ final class ReportingPolicyTests: XCTestCase {
         host.eligibility = .reviewedAdult(region: "US-CA")
         XCTAssertTrue(gate.appliesRegionalDefault)
         XCTAssertFalse(permission(), "An obsolete presentation cannot start reporting")
+        let existing = gate.placementPermission(regional) { false }
+        XCTAssertTrue(existing())
+        gate.invalidatePresentations()
+        XCTAssertFalse(existing())
+        XCTAssertTrue(gate.placementPermission(regional) { false }())
         host.saved = true
         XCTAssertNil(gate.regionalPolicy)
         XCTAssertFalse(gate.appliesRegionalDefault)

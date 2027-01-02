@@ -65,6 +65,14 @@ struct ReportingRule: Codable, Equatable, Sendable {
         regionalPolicy != nil && allows(active, choice: nil)
     }
 
+    /// Revoke tickets when the publisher's authorization changes independently
+    /// of the flag, including a change of signed-in account. The live rule and
+    /// preference remain untouched. Renew existing eligibility without calling
+    /// this when the same authorization continues without interruption.
+    public func invalidatePresentations() {
+        generation = UUID()
+    }
+
     private let eligibility: @MainActor @Sendable () -> Eligibility
     private let hasSavedChoice: @MainActor @Sendable () -> Bool
     private var newest: ReportingRule?
