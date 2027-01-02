@@ -2,6 +2,44 @@ import XCTest
 @testable import TapCactusKit
 
 final class ReportingPolicyTests: XCTestCase {
+    @MainActor func testPublisherLookupNeedsALiveRegionalLeaseAndNoChoice() async throws {
+        @MainActor final class Host {
+            var saved = false
+            var eligibility: TapCactusPolicy.Eligibility = .consentOnly
+        }
+        let host = Host()
+        let gate = TapCactusPolicy(hasSavedChoice: { host.saved }, eligibility: { host.eligibility })
+        let end = Int(Date.now.timeIntervalSince1970) + 600
+        let consent = ReportingRule(version: 1, revision: 10, mode: .consent, until: end, playback: false, regions: [])
+        let regional = ReportingRule(version: 1, revision: 11, mode: .regional, until: end, playback: false, regions: ["US-CA"])
+        XCTAssertNil(gate.regionalPolicy)
+        gate.update(consent)
+        XCTAssertNil(gate.regionalPolicy)
+        let permission = gate.placementPermission(regional) { false }
+        XCTAssertFalse(permission())
+        gate.update(regional)
+        let request = try XCTUnwrap(gate.regionalPolicy)
+        XCTAssertEqual(request.regions, regional.regions)
+        XCTAssertEqual(request.revision, regional.revision)
+        XCTAssertEqual(request.expiresAt, Date(timeIntervalSince1970: Double(end)))
+        XCTAssertFalse(gate.appliesRegionalDefault)
+        host.eligibility = .reviewedAdult(region: "US-CA")
+        XCTAssertTrue(gate.appliesRegionalDefault)
+        XCTAssertFalse(permission(), "An obsolete presentation cannot start reporting")
+        let existing = gate.placementPermission(regional) { false }
+        XCTAssertTrue(existing())
+        gate.invalidatePresentations()
+        XCTAssertFalse(existing())
+        XCTAssertTrue(gate.placementPermission(regional) { false }())
+        host.saved = true
+        XCTAssertNil(gate.regionalPolicy)
+        XCTAssertFalse(gate.appliesRegionalDefault)
+        host.saved = false
+        gate.update(nil)
+        XCTAssertNil(gate.regionalPolicy)
+        XCTAssertFalse(gate.appliesRegionalDefault)
+    }
+
     @MainActor func testFirstPlacementDoesNotDependOnPollOrder() async {
         let rule = ReportingRule(version: 1, revision: 3, mode: .regional,
                                  until: Int(Date.now.timeIntervalSince1970) + 600,
