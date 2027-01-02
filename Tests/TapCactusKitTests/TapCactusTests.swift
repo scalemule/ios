@@ -106,6 +106,35 @@ final class TapCactusTests: XCTestCase {
         XCTAssertTrue(again.isEmpty)
     }
 
+    func testBasicFeedRefreshUsesExtendedServerLimitWithoutResettingCounts() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+            session: URLSession(configuration: config), seen: SeenToday(file: nil), contextual: nil,
+            accounting: true, topics: [.pets])
+        let link = "https://ads.example.test/api/v1/app/go/" + delivery + "?app=" + app.lowercased()
+        let flight = UUID()
+        for daily in [10, 20] {
+            let card = item(link: link).replacingOccurrences(of: #""later":"#,
+                with: #""app_accounting":true,"limit":{"ad":"\#(flight)","a_day":\#(daily)},"later":"#)
+            Wire.answer = { _, _ in (200, #"{"ads":{"feed_card":\#(card)}}"#) }
+            let result = await client.ads(for: ["feed_card"], screen: "today")
+            let ad = try XCTUnwrap(result["feed_card"])
+            let request = try XCTUnwrap(Wire.sent.last).1
+            XCTAssertEqual(Set(request.keys), ["app", "spaces", "screen", "system", "app_accounting", "house_feed_v2"])
+            XCTAssertEqual(request["app_accounting"] as? Bool, true)
+            XCTAssertEqual(request["house_feed_v2"] as? Bool, true)
+            for _ in 0..<10 {
+                XCTAssertFalse(client.isEnough(of: ad))
+                await client.report(.shown, of: ad, showing: UUID())
+            }
+            XCTAssertTrue(client.isEnough(of: ad))
+            let exhausted = await client.ads(for: ["feed_card"], screen: "today")
+            XCTAssertTrue(exhausted.isEmpty)
+        }
+    }
+
     func testServerPoolOnlyOpensTheApprovedStoreForTheSelectedFlight() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]
