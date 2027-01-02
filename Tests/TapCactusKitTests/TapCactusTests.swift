@@ -106,6 +106,35 @@ final class TapCactusTests: XCTestCase {
         XCTAssertTrue(again.isEmpty)
     }
 
+    func testBasicFeedRefreshUsesExtendedServerLimitWithoutResettingCounts() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Wire.self]
+        Wire.sent = []
+        let client = TapCactus(app: app, testing: nil, base: URL(string: "https://ads.example.test")!,
+            session: URLSession(configuration: config), seen: SeenToday(file: nil), contextual: nil,
+            accounting: true, topics: [.pets])
+        let link = "https://ads.example.test/api/v1/app/go/" + delivery + "?app=" + app.lowercased()
+        let flight = UUID()
+        for daily in [10, 20] {
+            let card = item(link: link).replacingOccurrences(of: #""later":"#,
+                with: #""app_accounting":true,"limit":{"ad":"\#(flight)","a_day":\#(daily)},"later":"#)
+            Wire.answer = { _, _ in (200, #"{"ads":{"feed_card":\#(card)}}"#) }
+            let result = await client.ads(for: ["feed_card"], screen: "today")
+            let ad = try XCTUnwrap(result["feed_card"])
+            let request = try XCTUnwrap(Wire.sent.last).1
+            XCTAssertEqual(Set(request.keys), ["app", "spaces", "screen", "system", "app_accounting", "house_feed_v2"])
+            XCTAssertEqual(request["app_accounting"] as? Bool, true)
+            XCTAssertEqual(request["house_feed_v2"] as? Bool, true)
+            for _ in 0..<10 {
+                XCTAssertFalse(client.isEnough(of: ad))
+                await client.report(.shown, of: ad, showing: UUID())
+            }
+            XCTAssertTrue(client.isEnough(of: ad))
+            let exhausted = await client.ads(for: ["feed_card"], screen: "today")
+            XCTAssertTrue(exhausted.isEmpty)
+        }
+    }
+
     func testServerPoolOnlyOpensTheApprovedStoreForTheSelectedFlight() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Wire.self]
@@ -140,7 +169,7 @@ final class TapCactusTests: XCTestCase {
         XCTAssertTrue(client.isEnough(of: ad))
         XCTAssertEqual(seen.enough(), ["feed:123"])
         XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads", "/api/v1/app/ads"])
-        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system"])
+        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system","house_feed_v2"])
 
         // A fresh plan may increase the local limit. Never discard the first render.
         let raised = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":2"#)
@@ -153,8 +182,28 @@ final class TapCactusTests: XCTestCase {
         await client.report(.shown, of: second, showing: UUID())
         XCTAssertTrue(client.isEnough(of: second))
         XCTAssertTrue(client.isEnough(of: ad))
-        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system"])
-        for value in [0, 11] {
+        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system","house_feed_v2"])
+        XCTAssertEqual(Wire.sent.last?.1["house_feed_v2"] as? Bool, true)
+        let oldCap = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":10"#)
+        Wire.answer = { _, _ in (200, oldCap) }
+        let legacy = await client.ads(for: ["feed_card"], screen: "today")
+        let ten = try XCTUnwrap(legacy["feed_card"])
+        for _ in 2..<10 {
+            XCTAssertFalse(client.isEnough(of: ten))
+            await client.report(.shown, of: ten, showing: UUID())
+        }
+        XCTAssertTrue(client.isEnough(of: ten))
+        let extended = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":20"#)
+        Wire.answer = { _, _ in (200, extended) }
+        let more = await client.ads(for: ["feed_card"], screen: "today")
+        let twenty = try XCTUnwrap(more["feed_card"])
+        for _ in 10..<20 {
+            XCTAssertFalse(client.isEnough(of: twenty))
+            await client.report(.shown, of: twenty, showing: UUID())
+        }
+        XCTAssertTrue(client.isEnough(of: twenty))
+        XCTAssertTrue(client.isEnough(of: second))
+        for value in [0, 256] {
             let invalid = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":\#(value)"#)
             Wire.answer = { _, _ in (200, invalid) }
             let result = await client.ads(for: ["feed_card"], screen: "today")

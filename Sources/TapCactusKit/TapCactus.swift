@@ -67,7 +67,7 @@ public final class TapCactus: @unchecked Sendable {
                 route.storeID > 0 && route.advertiser == ad.advertiser &&
                 (ad.store == nil || ad.store?.item.description == String(route.storeID)) &&
                 (ad.isTest || (ad.limit?.ad == route.flight.uuidString.lowercased() &&
-                               (1...(space == "feed_card" ? 10 : 1)).contains(ad.limit?.aDay ?? 0)))
+                               (1...(space == "feed_card" ? Int(UInt8.max) : 1)).contains(ad.limit?.aDay ?? 0)))
             }
         }
 
@@ -185,6 +185,11 @@ public final class TapCactus: @unchecked Sendable {
             guard requested.count == 1, ["feed_card", "app_open", "interstitial", "rewarded", "playable"].contains(requested[0]),
                   ["today", "result"].contains(screen) else { return [:] }
             body["app_accounting"] = true
+        }
+        // Older publishers reject limits above ten. Advertise the supported
+        // wire format, never an identifier or a caller-selected limit.
+        if requested == ["feed_card"], testing == nil, contextual != nil || accounting {
+            body["house_feed_v2"] = true
         }
         if !topics.isEmpty { body["topics"] = topics.map(\.rawValue).sorted() }
         if let testing { body["test"] = testing }
