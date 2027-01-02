@@ -41,6 +41,30 @@ struct ReportingRule: Codable, Equatable, Sendable {
         case reviewedAdult(region: String)
     }
 
+    /// Public configuration for an independent publisher-side eligibility
+    /// check. Contains no information about the player and grants no permission.
+    public struct RegionalPolicy: Equatable, Sendable {
+        public let revision: Int
+        public let regions: [String]
+        public let expiresAt: Date
+    }
+
+    /// Available only while the live lease is valid and no preference exists.
+    /// Compare again after async work and before using any cached clearance.
+    /// A checkpoint by itself can never authorize an audience.
+    public var regionalPolicy: RegionalPolicy? {
+        guard !hasSavedChoice(), let rule = active, rule.mode == .regional,
+              reconcile(), newest == rule, .now < deadline, rule.valid(at: .now) else { return nil }
+        return RegionalPolicy(revision: rule.revision, regions: rule.regions,
+                              expiresAt: Date(timeIntervalSince1970: Double(rule.until)))
+    }
+
+    /// For the publisher's privacy UI. Placement-level controls can narrow
+    /// this further. A saved choice is never presented as a regional default.
+    public var appliesRegionalDefault: Bool {
+        regionalPolicy != nil && allows(active, choice: nil)
+    }
+
     private let eligibility: @MainActor @Sendable () -> Eligibility
     private let hasSavedChoice: @MainActor @Sendable () -> Bool
     private var newest: ReportingRule?
