@@ -196,7 +196,9 @@ public struct TapCactusSlot: Sendable {
             // ad or expired flight into an indefinitely cached Flags card.
             guard let inventory = d.localInventory(for: "feed_card") else { return nil }
             return await network(d, accounting: false, playback: false,
-                                 contextual: inventory, permitted: { !authorized() })
+                                 contextual: inventory, permitted: {
+                SlotReporting.resolve(listed: listed, accounting: authorized(), detailed: false) == .local
+            })
         }
         if d.mode == "network" { observer?(.suppressed) }
         // Unmeasured visitors can receive a reviewed first-party card. No paid request.
@@ -283,7 +285,7 @@ public struct TapCactusSlot: Sendable {
               let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
                                                               space: code, screen: space),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
-        if contextual != nil, let house = d.house, ad.advertiser == house.title,
+        if let house = d.house, contextual?.route(for: ad)?.storeID == house.storeID,
            UserDefaults.standard.bool(forKey: "tapcactus.house.hidden.\(space).\(house.id)") { return nil }
         // A delivery id changes on every request. Suppress the underlying ad instead.
         let stable = ad.limit?.ad ?? (ad.advertiser + "\n" + ad.headline)
