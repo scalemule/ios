@@ -2,6 +2,45 @@ import XCTest
 @testable import TapCactusKit
 
 final class ReportingPolicyTests: XCTestCase {
+    @MainActor func testFirstPlacementDoesNotDependOnPollOrder() async {
+        let rule = ReportingRule(version: 1, revision: 3, mode: .regional,
+                                 until: Int(Date.now.timeIntervalSince1970) + 600,
+                                 playback: false, regions: ["US-CA"])
+        for refreshFirst in [true, false] {
+            let gate = TapCactusPolicy(hasSavedChoice: { false }, eligibility: { .reviewedAdult(region: "US-CA") })
+            if refreshFirst { XCTAssertTrue(gate.update(rule)) }
+            let first = gate.placementPermission(rule) { false }
+            XCTAssertTrue(first())
+            XCTAssertFalse(gate.update(rule), "An identical poll must not tear down the first display")
+            XCTAssertTrue(first())
+            XCTAssertTrue(gate.update(nil))
+            XCTAssertFalse(first())
+            XCTAssertFalse(gate.placementPermission(rule) { true }(), "Do not revive a revoked lease")
+            XCTAssertTrue(gate.update(rule))
+            XCTAssertFalse(first())
+            XCTAssertTrue(gate.placementPermission(rule) { false }())
+        }
+        let optedOut = TapCactusPolicy(hasSavedChoice: { true }, eligibility: { .reviewedAdult(region: "US-CA") })
+        XCTAssertFalse(optedOut.placementPermission(rule) { false }())
+        let unreviewed = TapCactusPolicy(hasSavedChoice: { false })
+        XCTAssertFalse(unreviewed.placementPermission(rule) { true }())
+    }
+
+    @MainActor func testFirstDecisionRespectsConsentAndAnEarlierFailedRefresh() async {
+        let rule = ReportingRule(version: 1, revision: 4, mode: .consent,
+                                 until: Int(Date.now.timeIntervalSince1970) + 600,
+                                 playback: true, regions: [])
+        let fresh = TapCactusPolicy(hasSavedChoice: { false })
+        XCTAssertFalse(fresh.placementPermission(rule) { true }())
+        let allowed = TapCactusPolicy()
+        XCTAssertTrue(allowed.placementPermission(rule) { true }())
+        let failed = TapCactusPolicy()
+        XCTAssertFalse(failed.update(nil))
+        XCTAssertFalse(failed.placementPermission(rule) { true }())
+        XCTAssertTrue(failed.update(rule))
+        XCTAssertTrue(failed.placementPermission(rule) { true }())
+    }
+
     @MainActor func testWithdrawalAndVersioning() async {
         let gate = TapCactusPolicy()
         let rule = ReportingRule(version: 1, revision: 1, mode: .consent, until: Int(Date.now.timeIntervalSince1970)+100, playback: true, regions: [])

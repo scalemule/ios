@@ -47,6 +47,7 @@ struct ReportingRule: Codable, Equatable, Sendable {
     private let revisionKey: String?
     private let storage: UserDefaults
     private var active: ReportingRule?
+    private var observed = false
     private var generation = UUID()
     private var deadline = ContinuousClock.now
 
@@ -78,6 +79,7 @@ struct ReportingRule: Codable, Equatable, Sendable {
 
     @discardableResult
     func update(_ rule: ReportingRule?, at now: Date = .now) -> Bool {
+        observed = true
         let previous = active
         let expired = previous != nil && ContinuousClock.now >= deadline
         if reconcile(), let rule, rule.valid(at: now),
@@ -108,6 +110,16 @@ struct ReportingRule: Codable, Equatable, Sendable {
         if let choice { return choice }
         guard rule.mode == .regional, case .reviewedAdult(let region) = scope else { return false }
         return rule.regions.contains(region)
+    }
+
+    /// A placement and the independent refresh can race at launch. Both read the
+    /// same publisher flag. Use the first live decision before routing the ad,
+    /// without needing a second round trip. After any observation (even a failed
+    /// refresh) only the independent refresh may renew or replace the lease.
+    /// A delayed placement must never reopen a stopped or expired policy.
+    func placementPermission(_ rule: ReportingRule?, choice: @escaping @MainActor @Sendable () -> Bool?) -> @MainActor @Sendable () -> Bool {
+        if !observed { update(rule) }
+        return permission(rule, choice: choice)
     }
 
     func permission(_ rule: ReportingRule?, choice: @escaping @MainActor @Sendable () -> Bool?) -> @MainActor @Sendable () -> Bool {

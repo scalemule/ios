@@ -171,7 +171,7 @@ public struct TapCactusSlot: Sendable {
                                 allowHouseCounts: @escaping @MainActor () -> Bool = { false }) async -> TapCactusFill? {
         guard let d = await current(), !Task.isCancelled else { observer?(.disabled); return nil }
         let listed = d.accounting?.contains("feed_card") == true
-        let authorized = policy?.permission(d.reporting, choice: { allowAccounting() }) ?? allowAccounting
+        let authorized = policy?.placementPermission(d.mode == "network" ? d.reporting : nil, choice: { allowAccounting() }) ?? allowAccounting
         let mode = SlotReporting.resolve(listed: listed, accounting: authorized(), detailed: policy == nil && allowNetwork())
         let basic = mode == .accounting
         let permitted: TapCactus.Permission = basic ? authorized : allowNetwork
@@ -228,7 +228,7 @@ public struct TapCactusSlot: Sendable {
         test = token
         #endif
         let contextual: TapCactus.ContextualHouse?
-        let policyAllows = policy?.permission(d.reporting, choice: { accounting })
+        let policyAllows = policy?.placementPermission(d.reporting, choice: { accounting })
         let authorized: TapCactus.Permission = { allowed() && (policyAllows?() ?? accounting) }
         let mode = SlotReporting.resolve(listed: d.accounting?.contains(kind.rawValue) == true,
                                          accounting: authorized(), detailed: policy == nil && measurement)
