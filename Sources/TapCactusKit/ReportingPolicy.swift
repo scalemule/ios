@@ -10,9 +10,19 @@ struct ReportingRule: Codable, Equatable, Sendable {
     let until: Int
     let playback: Bool
     let regions: [String]
+    // Older clients read this as consent-only. Never grant an adult scope to
+    // a guest, or combine an anonymous audience with regional targeting.
+    var guest: TapCactusPolicy.GuestPolicy? = nil
 
     func valid(at now: Date) -> Bool {
-        version == 1 && revision > 0 && Double(until) > now.timeIntervalSince1970 &&
+        if let guest {
+            guard mode == .consent, guest.revision == revision, guest.until == until,
+                  guest.since > 0, guest.since < until, guest.noticeVersion > 0,
+                  guest.noticeSHA256.utf8.count == 64,
+                  guest.noticeSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return false }
+        }
+        return version == 1 && revision > 0 && Double(until) > now.timeIntervalSince1970 &&
         regions.count <= 100 && Set(regions).count == regions.count &&
         regions.allSatisfy(Self.regionCode) &&
         ((mode == .regional) == !regions.isEmpty)
@@ -32,13 +42,38 @@ struct ReportingRule: Codable, Equatable, Sendable {
 }
 
 /// Use one instance per publisher slot. No age, geography or reason for
-/// the decision is included in a request. Unknown eligibility never defaults on.
+/// the decision is included in a request. A flag alone never authorizes reporting.
 @MainActor public final class TapCactusPolicy {
     public enum Eligibility: Equatable, Sendable {
         case restricted, consentOnly
         /// For adults only. The host must independently establish the lawful basis,
         /// jurisdiction and current notice before providing this value.
         case reviewedAdult(region: String)
+        /// Requires independent publisher clearance explicitly covering guests
+        /// without an age or regional signal. This is never an adult assertion.
+        case reviewedGuest(GuestPolicy)
+    }
+
+    /// An offer to check a particular published notice. Do not echo it as
+    /// clearance. Verify coverage separately, including older installations.
+    public struct GuestPolicy: Codable, Equatable, Sendable {
+        public let revision: Int
+        public let since: Int
+        public let until: Int
+        public let noticeVersion: Int
+        public let noticeSHA256: String
+    }
+
+    public var guestPolicy: GuestPolicy? {
+        guard !hasSavedChoice(), let rule = active, let scope = rule.guest,
+              reconcile(), newest == rule, .now < deadline, rule.valid(at: .now),
+              Double(scope.since) <= Date.now.timeIntervalSince1970 else { return nil }
+        return scope
+    }
+
+    /// A withdrawal or expired lease also clears the displayed default.
+    public var appliesBasicDefault: Bool {
+        !hasSavedChoice() && allows(active, choice: nil)
     }
 
     /// Public configuration for an independent publisher-side eligibility
@@ -140,6 +175,9 @@ struct ReportingRule: Codable, Equatable, Sendable {
         let scope = eligibility()
         guard scope != .restricted else { return false }
         if let choice { return choice }
+        if case .reviewedGuest(let approved) = scope {
+            return rule.guest == approved && Double(approved.since) <= now.timeIntervalSince1970
+        }
         guard rule.mode == .regional, case .reviewedAdult(let region) = scope else { return false }
         return rule.regions.contains(region)
     }
