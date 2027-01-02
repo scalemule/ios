@@ -141,6 +141,25 @@ final class TapCactusTests: XCTestCase {
         XCTAssertEqual(seen.enough(), ["feed:123"])
         XCTAssertEqual(Wire.sent.map(\.0), ["/api/v1/app/ads", "/api/v1/app/ads"])
         XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system"])
+
+        // A fresh plan may increase the local limit. Never discard the first render.
+        let raised = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":2"#)
+        Wire.answer = { _, _ in (200, raised) }
+        let refreshed = await client.ads(for: ["feed_card"], screen: "today")
+        let second = try XCTUnwrap(refreshed["feed_card"])
+        XCTAssertFalse(client.isEnough(of: second))
+        XCTAssertTrue(ad.continues(second))
+        XCTAssertTrue(second.continues(second))
+        await client.report(.shown, of: second, showing: UUID())
+        XCTAssertTrue(client.isEnough(of: second))
+        XCTAssertTrue(client.isEnough(of: ad))
+        XCTAssertEqual(Set(try XCTUnwrap(Wire.sent.last).1.keys), ["app","spaces","screen","system"])
+        for value in [0, 11] {
+            let invalid = text.replacingOccurrences(of: #""a_day":1"#, with: #""a_day":\#(value)"#)
+            Wire.answer = { _, _ in (200, invalid) }
+            let result = await client.ads(for: ["feed_card"], screen: "today")
+            XCTAssertTrue(result.isEmpty)
+        }
     }
 
     func testContextualHouseDeliveryIsLocalOnlyAfterSelection() async throws {

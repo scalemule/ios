@@ -176,27 +176,15 @@ public struct TapCactusSlot: Sendable {
         let basic = mode == .accounting
         let permitted: TapCactus.Permission = basic ? authorized : allowNetwork
         if d.mode == "network", mode != .local, permitted() {
-            guard let next = await network(d, accounting: basic, playback: policy != nil && d.reporting?.playback == true && allowNetwork(), permitted: permitted), permitted(), !Task.isCancelled else { return nil }
-            // Recheck inventory and pauses on each refresh. Rotating the delivery token
-            // alone cannot turn the card already on screen into another paid showing.
-            if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
-               case .network(let old) = previous.content, let (client, first) = old.delivery,
-               client.accounting == basic, client.permitted(), case .network(let fresh) = next.content, let (_, second) = fresh.delivery,
-               first.isTest == second.isTest, first.limit == second.limit,
-               first.store?.item == second.store?.item, first.store?.source == second.store?.source,
-               first.advertiser == second.advertiser, first.headline == second.headline, first.text == second.text,
-               first.button == second.button, first.label == second.label, first.about == second.about,
-               first.picture == second.picture, first.logo == second.logo, first.video == second.video {
-                return previous
-            }
-            return next
+            return await network(d, accounting: basic, playback: policy != nil && d.reporting?.playback == true && allowNetwork(),
+                                 reusing: previous, permitted: permitted)
         }
         if policy != nil, d.mode == "network", d.housePool != nil {
             // Selection still belongs to Ads. Never turn a planner no-fill, hidden
             // ad or expired flight into an indefinitely cached Flags card.
             guard let inventory = d.localInventory(for: "feed_card") else { return nil }
             return await network(d, accounting: false, playback: false,
-                                 contextual: inventory, permitted: {
+                                 contextual: inventory, reusing: previous, permitted: {
                 SlotReporting.resolve(listed: listed, accounting: authorized(), detailed: false) == .local
             })
         }
@@ -274,16 +262,20 @@ public struct TapCactusSlot: Sendable {
     }
 
     @MainActor private func network(_ d: Decision, accounting: Bool, playback: Bool,
-                                    contextual: TapCactus.ContextualHouse? = nil, permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
+                                    contextual: TapCactus.ContextualHouse? = nil, reusing previous: TapCactusFill?,
+                                    permitted: @escaping TapCactus.Permission) async -> TapCactusFill? {
         var test: String?
         #if DEBUG || targetEnvironment(simulator)
         // No developer build, UI test or simulator may consume commercial inventory.
         guard let token = ProcessInfo.processInfo.environment["TAPCACTUS_TEST_DEVICE"], !token.isEmpty else { observer?(.testMismatch); return nil }
         test = token
         #endif
+        var current: TapCactusPresentation?
+        if let previous, previous.flag == flag, previous.decision == d, !previous.hidden,
+           case .network(let old) = previous.content { current = old }
         guard let property = d.property, let code = d.space,
               let item = await TapCactusPresentation.prepare(nil, ads: TapCactus(app: property, testing: test, base: TapCactus.site, contextual: contextual, accounting: accounting, playback: playback, topics: topics, observer: observer, onRevenue: onRevenue, permitted: permitted),
-                                                              space: code, screen: space),
+                                                              space: code, screen: space, renewing: current),
               let (_, ad) = item.delivery, item.proof == (test != nil), permitted(), !Task.isCancelled else { return nil }
         if let house = d.house, contextual?.route(for: ad)?.storeID == house.storeID,
            UserDefaults.standard.bool(forKey: "tapcactus.house.hidden.\(space).\(house.id)") { return nil }
@@ -292,6 +284,7 @@ public struct TapCactusSlot: Sendable {
         let hash = SHA256.hash(data: Data(stable.utf8)).map { String(format: "%02x", $0) }.joined()
         let suppression = "tapcactus.network.hidden.\(property).\(hash)"
         guard !UserDefaults.standard.bool(forKey: suppression) else { return nil }
+        if item === current, let previous { return previous.hidden ? nil : previous }
         if !item.proof { item.localDisplay = session.map(TapCactusSession.Display.init) }
         return TapCactusFill(.network(item), decision: d, flag: flag, suppression: suppression)
     }

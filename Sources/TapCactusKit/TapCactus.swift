@@ -37,9 +37,9 @@ public final class TapCactus: @unchecked Sendable {
             let advertiser: String
             let storeID: UInt64
             var destination: URL { URL(string: "https://apps.apple.com/app/id\(storeID)")! }
-            func cap(in space: String) -> TapCactusAd.Limit {
+            func cap(in space: String, daily: Int = 1) -> TapCactusAd.Limit {
                 // A Today card must not consume the optional video or break allowance.
-                .init(ad: (space == "feed_card" ? "feed:" : "") + String(storeID), aDay: 1)
+                .init(ad: (space == "feed_card" ? "feed:" : "") + String(storeID), aDay: space == "feed_card" ? daily : 1)
             }
         }
 
@@ -66,7 +66,8 @@ public final class TapCactus: @unchecked Sendable {
             return routes.first { route in
                 route.storeID > 0 && route.advertiser == ad.advertiser &&
                 (ad.store == nil || ad.store?.item.description == String(route.storeID)) &&
-                (ad.isTest || ad.limit == .init(ad: route.flight.uuidString.lowercased(), aDay: 1))
+                (ad.isTest || (ad.limit?.ad == route.flight.uuidString.lowercased() &&
+                               (1...(space == "feed_card" ? 10 : 1)).contains(ad.limit?.aDay ?? 0)))
             }
         }
 
@@ -162,6 +163,12 @@ public final class TapCactus: @unchecked Sendable {
     /// Ask once for all the spaces of a screen, so that one advertiser is not
     /// shown twice on it.
     public func ads(for spaces: [String], screen: String) async -> [String: TapCactusAd] {
+        await request(spaces, screen: screen, renewing: nil)
+    }
+
+    // A visible inline card must revalidate against current inventory even
+    // at its limit. Only the identical presentation can continue at the cap.
+    func request(_ spaces: [String], screen: String, renewing: TapCactusAd?) async -> [String: TapCactusAd] {
         guard let app, !spaces.isEmpty, topics.count <= 4 else {
             await observer?(.invalidConfiguration)
             return [:]
@@ -170,7 +177,7 @@ public final class TapCactus: @unchecked Sendable {
         let system = await Self.system()
         let requested = Array(Set(spaces)).sorted()
         if let contextual {
-            guard requested == [contextual.space], testing != nil ||
+            guard requested == [contextual.space], testing != nil || contextual.space == "feed_card" ||
                 contextual.routes.contains(where: { !seen.enough().contains($0.cap(in: contextual.space).ad) }) else { return [:] }
         }
         var body: [String: Any] = ["app": app.uuidString.lowercased(), "spaces": requested, "screen": screen, "system": system]
@@ -201,7 +208,7 @@ public final class TapCactus: @unchecked Sendable {
             guard (answer.ads[$0.key]?.app_accounting == true) == accounting else { return false }
             if accounting {
                 let ad = $0.value
-                guard let cap = ad.limit, ad.store == nil, !seen.enough().contains(cap.ad) else { return false }
+                guard let cap = ad.limit, ad.store == nil, !seen.reached(cap) || renewing?.continues(ad) == true else { return false }
                 let path = "api/v1/app/go/" + ad.id.uuidString.lowercased()
                 return ad.link.absoluteString == base.appendingPathComponent(path).absoluteString + "?app=" + app.uuidString.lowercased()
             }
@@ -217,9 +224,9 @@ public final class TapCactus: @unchecked Sendable {
         guard let limit = ad.limit, !ad.isTest else { return false }
         if let contextual {
             guard let route = contextual.route(for: ad) else { return true }
-            return seen.enough().contains(route.cap(in: contextual.space).ad)
+            return seen.reached(route.cap(in: contextual.space, daily: limit.aDay))
         }
-        return seen.enough().contains(limit.ad)
+        return seen.reached(limit)
     }
 
     /// Says that an ad was shown, or seen. `showing` is made for one showing of one ad and says nothing about the person.
@@ -227,7 +234,7 @@ public final class TapCactus: @unchecked Sendable {
         guard let app, testing == nil, !ad.isTest, await permitted() else { return }
         if let contextual {
             if event == .shown, let route = contextual.route(for: ad) {
-                seen.shown(route.cap(in: contextual.space))
+                seen.shown(route.cap(in: contextual.space, daily: ad.limit?.aDay ?? 1))
             }
             return
         }

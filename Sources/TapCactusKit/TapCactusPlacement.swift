@@ -68,10 +68,15 @@ public enum TapCactusFormat: String, CaseIterable, Sendable {
     }
 
     static func prepare(_ requested: TapCactusFormat?, ads: TapCactus,
-                        space: String, screen: String) async -> TapCactusPresentation? {
-        guard let ad = await ads.ads(for: [space], screen: screen)[space], !Task.isCancelled,
-              !ads.isEnough(of: ad), !ad.button.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        space: String, screen: String, renewing: TapCactusPresentation? = nil) async -> TapCactusPresentation? {
+        let current = renewing?.delivery?.1
+        guard let ad = await ads.request([space], screen: screen, renewing: current)[space], !Task.isCancelled,
+              !ad.button.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               ads.permitted(), (requested == nil || (ad.video != nil) == (requested == .video)) else { return nil }
+        if requested == nil, let renewing, let (client, previous) = renewing.delivery,
+           client.accounting == ads.accounting, (client.contextual != nil) == (ads.contextual != nil),
+           client.permitted(), previous.continues(ad) { return renewing }
+        guard !ads.isEnough(of: ad) else { return nil }
         let format = requested ?? (ad.video != nil ? .video : (ad.picture == nil ? .compact : .illustrated))
         // A text-only layout may not silently drop an advertiser's required illustration.
         if (format == .compact || format == .banner) && ad.picture != nil { return nil }

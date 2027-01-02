@@ -45,6 +45,17 @@ public struct TapCactusAd: Sendable, Identifiable, Equatable {
     }
     let context: RequestContext
 
+    // Delivery IDs and redirect URLs rotate on refresh. The slot additionally
+    // checks the flag, decision, permission and delivery mode before reuse.
+    func continues(_ next: Self) -> Bool {
+        space == "feed_card" && next.space == space && context.screen == next.context.screen &&
+        isTest == next.isTest && limit?.ad == next.limit?.ad &&
+        store?.item == next.store?.item && store?.source == next.store?.source &&
+        advertiser == next.advertiser && headline == next.headline && text == next.text &&
+        button == next.button && label == next.label && about == next.about &&
+        picture == next.picture && logo == next.logo && video == next.video
+    }
+
     /// Names this ad on this screen, once.
     public let id: UUID
     /// The ad space it was chosen for, as you named it in TapCactus.
