@@ -235,3 +235,43 @@ final class ReportingPolicyTests: XCTestCase {
         }
     }
 }
+
+#if os(iOS)
+extension ReportingPolicyTests {
+    @MainActor func testInlineModeRequiresMatchingOpportunityAndFreshDecision() async throws {
+        let state = TapCactusSlot.DeliveryState()
+        XCTAssertEqual(state.mode, .off)
+        var decision = try JSONDecoder().decode(TapCactusSlot.Decision.self,
+            from: Data(#"{"version":2,"mode":"network","opportunities":["rewarded"]}"#.utf8))
+        XCTAssertEqual(decision.modeForInline, .automatic)
+        let older = state.begin()
+        XCTAssertEqual(state.commit(decision, for: state.begin()), true)
+        let first = state.ticket(for: decision)
+        XCTAssertTrue(first())
+        XCTAssertEqual(state.commit(decision, for: state.begin()), false)
+        XCTAssertTrue(first())
+        decision.inlineMode = .rewarded
+        XCTAssertFalse(state.ticket(for: decision)())
+        XCTAssertEqual(state.commit(decision, for: state.begin()), true)
+        XCTAssertEqual(state.mode, .rewarded)
+        XCTAssertFalse(first())
+        let video = state.ticket(for: decision)
+        XCTAssertTrue(video())
+        XCTAssertNil(state.commit(nil, for: older))
+        XCTAssertTrue(video())
+        XCTAssertEqual(state.commit(nil, for: state.begin()), true)
+        XCTAssertFalse(video())
+        XCTAssertEqual(state.mode, .off)
+        XCTAssertEqual(state.commit(decision, for: state.begin()), true)
+        XCTAssertFalse(video())
+        decision.inlineMode = .playable
+        XCTAssertEqual(decision.modeForInline, .off)
+        decision.opportunities = ["playable"]
+        XCTAssertEqual(decision.modeForInline, .playable)
+        decision.inlineMode = .off
+        XCTAssertEqual(decision.modeForInline, .off)
+        XCTAssertThrowsError(try JSONDecoder().decode(TapCactusSlot.Decision.self,
+            from: Data(#"{"version":2,"mode":"network","inlineMode":"autoplay"}"#.utf8)))
+    }
+}
+#endif

@@ -1146,6 +1146,17 @@ Recheck on entry and foregrounding. On a visible screen, wait `fill.refreshDelay
 (30–60 seconds) or 60 seconds for no fill. Cancel the task when leaving.
 Never insert a placeholder or fall back from failed network delivery to a house ad.
 
+For a remotely managed screen, retain one slot and await `slot.refreshPolicy()`
+before requesting placements, on return and periodically while active. A true
+result retires earlier presentations, including any prepared invitations. Clear
+them and re-evaluate the screen. Read `slot.inlineMode` after refreshing. Version
+2 accepts an optional `inlineMode` of `automatic` (the default, card with
+publisher-defined fallback), `rewarded`, `playable` or `off`. Only automatic
+loads a card. An invitation requires the corresponding entry in `opportunities`,
+a ready result from `prepare` and a deliberate player action. Leave the space
+out while unavailable. Full-screen transitions have their own opportunity keys.
+An inline choice never grants reporting permission or resets a frequency limit.
+
 Set the global default to `{"version":1,"mode":"off"}`. A production override
 has a version, bundle ID in `bundle`, the declared `placement` and one mode.
 Disable the flag for an immediate server stop. An already visible card goes away
